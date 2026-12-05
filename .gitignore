@@ -1,0 +1,7 @@
+.venv/
+data/
+*.tif
+outputs/
+__pycache__/
+external/
+build/
