@@ -40,6 +40,7 @@ def main():
     meta = {"id": f"{USER}/{SLUG}", "title": SLUG, "code_file": f"{SLUG}.ipynb",
             "language": "python", "kernel_type": "notebook", "is_private": True,
             "enable_gpu": a.gpu, "enable_internet": False,
+            **({"machine_shape": "NvidiaTeslaT4"} if a.gpu else {}),
             "dataset_sources": a.dataset,
             "competition_sources": ["vesuvius-challenge-surface-detection"],
             "kernel_sources": [], "model_sources": []}

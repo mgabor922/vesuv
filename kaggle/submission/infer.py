@@ -5,13 +5,22 @@
 # (uint8, 1 = surface), writes `{id}.tif` and zips them into
 # `/kaggle/working/submission.zip`, which is the file Kaggle scores.
 #
-# Paths can be overridden with environment variables so the same file runs
-# locally (see `kaggle/submission/README.md`).
+# Predictor `model` (default): our nnU-Net-trained ResEnc model run with this repository's `vesuv`
+# package (shipped in the model dataset under code/): `vesuv.inference.Predictor` for the
+# sliding-window prediction and `vesuv.pipeline.probability_to_mask` for post-processing
+# (threshold 0.3, watertight plug, remove pieces < 20k voxels), i.e. exactly what
+# scripts/evaluate.py scores locally. Volumes are split across all visible GPUs (one thread per GPU).
+#
+# Paths can be overridden with environment variables so the same file runs locally
+# (see `kaggle/submission/README.md`).
 
 # %%
 import os
+import subprocess
+import sys
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -25,50 +34,83 @@ def read_volume(path) -> np.ndarray:
     with Image.open(path) as im:
         return np.stack([np.array(p) for p in ImageSequence.Iterator(im)], axis=0)
 
-def find_data_dir() -> Path:
-    if "VESUV_DATA_DIR" in os.environ:
-        return Path(os.environ["VESUV_DATA_DIR"])
+
+def find_dir(marker: str, env: str) -> Path:
+    if env in os.environ:
+        return Path(os.environ[env])
     # Kaggle's mount layout has changed over time (e.g. /kaggle/input/competitions/<slug>), so search for it.
-    hits = sorted(Path("/kaggle/input").rglob("test.csv"))
-    hits = [h for h in hits if (h.parent / "test_images").is_dir()]
+    hits = sorted(Path("/kaggle/input").rglob(marker))
     if not hits:
-        raise FileNotFoundError("test.csv not found under /kaggle/input")
+        raise FileNotFoundError(f"{marker} not found under /kaggle/input")
     return hits[0].parent
 
 
-DATA_DIR = find_data_dir()
-print("DATA_DIR =", DATA_DIR)
+DATA_DIR = find_dir("test.csv", "VESUV_DATA_DIR")
 WORK_DIR = Path(os.environ.get("VESUV_WORK_DIR", "/kaggle/working"))
-PREDICTOR = os.environ.get("VESUV_PREDICTOR", "empty")
+PREDICTOR = os.environ.get("VESUV_PREDICTOR", "model")
+MIRROR = os.environ.get("VESUV_MIRROR", "1") == "1"
+print("DATA_DIR =", DATA_DIR, "| predictor =", PREDICTOR, "| mirror TTA =", MIRROR)
 
 MASK_DIR = WORK_DIR / "submission_masks"
 ZIP_PATH = WORK_DIR / "submission.zip"
 MASK_DIR.mkdir(parents=True, exist_ok=True)
 
-
 # %%
-def predict_empty(volume: np.ndarray) -> np.ndarray:
+N_GPU = 1
+if PREDICTOR == "model":
+    MODEL_DIR = find_dir("plans.json", "VESUV_MODEL_DIR")
+    wheels = sorted((MODEL_DIR / "wheels").glob("*.whl"))
+    if wheels and "VESUV_MODEL_DIR" not in os.environ:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-index", "--no-deps",
+                        *map(str, wheels)], check=True)
+    sys.path.insert(0, str(MODEL_DIR / "code"))
+    import torch
+    from vesuv.inference import Predictor
+    from vesuv.pipeline import probability_to_mask
+
+    N_GPU = max(torch.cuda.device_count(), 1)
+    WEIGHTS = sorted(MODEL_DIR.glob("*.pth"))[0]
+    print("weights:", WEIGHTS.name, "| GPUs:", N_GPU, [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())])
+    PREDICTORS_GPU = [Predictor(WEIGHTS, MODEL_DIR / "plans.json", device=f"cuda:{i}", mirror=MIRROR)
+                      for i in range(N_GPU)]
+
+
+def predict_model(volume: np.ndarray, gpu: int = 0) -> np.ndarray:
+    with torch.cuda.device(gpu):
+        prob = PREDICTORS_GPU[gpu].surface_probability(volume)
+    return probability_to_mask(prob)
+
+
+def predict_empty(volume: np.ndarray, gpu: int = 0) -> np.ndarray:
     """Pipeline smoke test: predicts no surface anywhere."""
     return np.zeros(volume.shape, dtype=np.uint8)
 
 
-PREDICTORS = {"empty": predict_empty}
-
+PREDICTORS = {"empty": predict_empty, "model": predict_model}
 
 # %%
 test_df = pd.read_csv(DATA_DIR / "test.csv")
 predict = PREDICTORS[PREDICTOR]
-print(f"{len(test_df)} test volumes, predictor={PREDICTOR}")
-
+ids = list(test_df["id"])
+print(f"{len(ids)} test volumes")
 t0 = time.time()
-for vid in test_df["id"]:
-    volume = read_volume(DATA_DIR / "test_images" / f"{vid}.tif")
-    mask = predict(volume).astype(np.uint8)
-    assert mask.shape == volume.shape, (mask.shape, volume.shape)
-    tifffile.imwrite(MASK_DIR / f"{vid}.tif", mask)
-    print(f"{vid}: shape={volume.shape} fg_frac={mask.mean():.4f} t={time.time() - t0:.1f}s")
+
+
+def worker(gpu: int):
+    for vid in ids[gpu::N_GPU]:
+        t = time.time()
+        volume = read_volume(DATA_DIR / "test_images" / f"{vid}.tif")
+        mask = predict(volume, gpu).astype(np.uint8)
+        assert mask.shape == volume.shape, (mask.shape, volume.shape)
+        tifffile.imwrite(MASK_DIR / f"{vid}.tif", mask)
+        print(f"[gpu{gpu}] {vid}: shape={volume.shape} fg_frac={mask.mean():.4f} "
+              f"{time.time() - t:.1f}s (total {time.time() - t0:.0f}s)", flush=True)
+
+
+with ThreadPoolExecutor(N_GPU) as ex:
+    list(ex.map(worker, range(N_GPU)))
 
 with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for p in sorted(MASK_DIR.glob("*.tif")):
         zf.write(p, arcname=p.name)
-print(f"wrote {ZIP_PATH} ({ZIP_PATH.stat().st_size / 1e6:.2f} MB) in {time.time() - t0:.1f}s")
+print(f"wrote {ZIP_PATH} ({ZIP_PATH.stat().st_size / 1e6:.2f} MB), {len(ids)} volumes in {time.time() - t0:.1f}s")

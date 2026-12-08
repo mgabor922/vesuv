@@ -5,3 +5,5 @@ outputs/
 __pycache__/
 external/
 build/
+.venv-metric/
+*.egg-info/

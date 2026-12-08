@@ -36,8 +36,8 @@ look at or use is tracked separately in [EXTERNAL_SOURCES.md](EXTERNAL_SOURCES.m
   wavy lines. Scroll 44430 is more tilted. Volumes are native-grid crops, not
   randomly rotated.
 - No physical voxel spacing is stored (TIFF resolution 1/1).
-- Scripts and outputs: `scripts/audit_dataset.py` (writes `outputs/eda/audit.csv`)
-  and `scripts/sheet_orientation.py`. The figures are in `outputs/eda/`.
+- Scripts and outputs: `experiments/data_audit/audit_dataset.py` (writes `outputs/eda/audit.csv`)
+  and `experiments/data_audit/sheet_orientation.py`. The figures are in `outputs/eda/`.
 
 ## Metric findings
 
@@ -51,7 +51,7 @@ label 2 cost nothing**.
   isolated false blob or a missed sheet does not affect it.
 - Topo counts location-matched components, tunnels and cavities in 8 octant tiles.
   One speck or pinhole is a whole feature, so it punishes these heavily.
-- **Oracle** (`scripts/oracle_thickness.py`, 12 volumes): the GT with correct position
+- **Oracle** (`experiments/oracles/oracle_thickness.py`, 12 volumes): the GT with correct position
   but wrong thickness scores 0.56 when thinned to about 1 voxel and 0.73 when
   thickened to about 5 voxels. **Thickness matters about as much as anything the
   winners reported.** Recovering thickness with naive `skeletonize` failed (0.40)
@@ -67,6 +67,17 @@ label 2 cost nothing**.
   ref 59392501): public 0.19363 / private 0.19895. Scoring took about 2.4 h (13:17 → ~15:40).
 - Kaggle gotchas: data mounts at `/kaggle/input/competitions/<slug>`, and
   `imagecodecs` is missing, so TIFFs are read with PIL.
+- **Model submission pipeline (2026-12-06):** our own standalone inference (`vesuv/inference.py`,
+  no nnunetv2 dependency): rebuild the ResEnc net from plans.json, CTNormalization, crop to the nonzero
+  bbox, sliding window 160³ step 0.5 with Gaussian blending and 8-flip mirror TTA. Validated against
+  `nnUNetv2_predict`: 99.995% voxel agreement at thr 0.3. **The crop matters:** images have a 3-voxel
+  zero frame that nnU-Net crops away; predicting without the crop dropped agreement to 95%.
+  - Kaggle dataset `mgabor922/vesuv-model-ref` (private): fp16 weights with duplicate decoder.encoder.*
+    keys dropped (406 MB), plans.json, code, and wheels (cc3d cp313, dynamic-network-architectures).
+  - Notebook v4: T4×2, one thread per GPU, ~100 s per volume per GPU, so ~1.7 h for 120 volumes.
+  - Local end-to-end check on 4 val volumes: 0.6068 vs 0.6066 from `eval_pp.py`.
+  - **Submission 59455924** (ref model + thr 0.3 + cc20k + watertight; val 0.611): **public 0.5735 /
+    private 0.5916**. For comparison, 1st place 0.627 private, the 20th-ranked team about 0.609.
 
 ## Competition landscape (see EXTERNAL_SOURCES.md)
 
@@ -76,6 +87,28 @@ label 2 cost nothing**.
 - 1st place: post-processing added +0.031, touching sheets stayed unsolved, and
   higher thresholds plus logit fusion would have done better on the private set.
 - 2nd place: a medial-surface loss raised Topo but lowered SurfaceDice.
+
+## Fast iteration set (done 2026-12-07)
+
+`configs/splits.json["val_quick"]`: 14 val volumes (34117: 6, 35360: 3, 26010: 2, 26002/44430/53997: 1).
+Use with `experiments/postprocessing/eval_variants.py --quick`. Chosen by stratified sampling over scroll and baseline-score
+quantiles, picking from 5000 draws the subset whose results best match the full 79 on existing per-volume
+scores (`pp_eval*.csv`): baseline level error 0.0001, gains vs default within 0.002. Rank swaps only
+among variants that are tied (<0.001) on the full set. It was selected using these same results, so
+re-check agreement on the next full run.
+
+### Original note
+
+Full evaluation (79 val volumes × several variants with the official scorer) takes 30–60 min per idea,
+which is too slow for trying things out. Set up a two-stage process:
+1. **Quick set:** ~12 val volumes, fixed list saved in `configs/splits.json` (`"val_quick"`). Chosen
+   stratified by scroll and covering the score range (easy/hard), and **checked** so that its
+   baseline score and ranking of known variants (thr 0.5 vs 0.3+cc20k+watertight, ridge) match the full
+   set. Fewer scorer workers per variant, more variants in parallel. Target: <5 min per idea.
+2. **Full set (79):** only for ideas that look promising on the quick set, and for final numbers.
+- Also keep `eval_pp.py --n_vols` for ad-hoc subsets, but use the fixed quick list for comparability.
+- Caveat to report: the quick set is noisy (±0.01 is within noise), so only large effects can be
+  trusted there.
 
 ## Ideas / experiments to try
 
@@ -103,27 +136,28 @@ Status: `todo` / `running` / `done (result)` / `dropped (why)`.
 
 | Run | Config | Data | Status |
 |---|---|---|---|
-| `nnref` (tmux) | Stock nnU-Net v2.8.1 ResEnc-M, patch 160³, batch 2, default 1000 epochs × 250 steps, default aug and loss, CTNormalization, label 2 = ignore | fold 0: 707 train / 79 val (`data/splits.json`) | **done** 2026-12-06 06:42. nnU-Net val Dice 0.588. **Official val score 0.578** (raw argmax, no PP): Topo 0.256, SurfaceDice 0.869, VOI 0.562. |
-| `nndist` (tmux) | **Idea A**: reference recipe + distance-to-sheet regression head (`vesuv_nnunet/nnUNetTrainerDist.py`, a subclass of the stock trainer). Extra output channel: sigmoid → clipped EDT to the nearest label-1 voxel / 4, smooth-L1 (β 0.1), weight 1.0, full resolution only. Loss masked within 4 voxels of label 2 and of the crop border. Target computed exactly on the GPU (separable min-plus, 3.6 ms per batch; checked against scipy EDT). | same fold 0 | started 2026-12-06 16:05, 1000 epochs, ~55–66 s/epoch, ETA ~09:00–11:00 on 12-07. The weight 1.0 is untuned. |
+| `nnref` (tmux) | Stock nnU-Net v2.8.1 ResEnc-M, patch 160³, batch 2, default 1000 epochs × 250 steps, default aug and loss, CTNormalization, label 2 = ignore | fold 0: 707 train / 79 val (`configs/splits.json`) | **done** 2026-12-06 06:42. nnU-Net val Dice 0.588. **Official val score 0.578** (raw argmax, no PP): Topo 0.256, SurfaceDice 0.869, VOI 0.562. |
+| `nndist` (tmux) | **Idea A**: reference recipe + distance-to-sheet regression head (`experiments/trainers/nnUNetTrainerDist.py`, a subclass of the stock trainer). Extra output channel: sigmoid → clipped EDT to the nearest label-1 voxel / 4, smooth-L1 (β 0.1), weight 1.0, full resolution only. Loss masked within 4 voxels of label 2 and of the crop border. Target computed exactly on the GPU (separable min-plus, 3.6 ms per batch; checked against scipy EDT). | same fold 0 | started 2026-12-06 16:05, 1000 epochs, ~55–66 s/epoch, ETA ~09:00–11:00 on 12-07. The weight 1.0 is untuned. |
+| `nntol` (tmux) | **Tolerant recall loss** (`experiments/trainers/nnUNetTrainerTolRecall.py`): reference recipe + 0.5 × mean over GT sheet voxels of −log(maxpool3(p_surface)), full resolution. Each labelled sheet voxel must have a confident prediction within 1 voxel. Targets the holes/gaps in our sheets (median ~600 per volume) while tolerating the ±1-voxel label noise. Weight 0.5 untuned. | same fold 0 | **done** 2026-12-08 13:38. Val 0.593 at best thr (0.4) vs reference 0.611: negative, see below. |
 
-Launch/resume: `scripts/train_nnunet_dist.sh [--c]`. It also symlinks the trainer into the nnU-Net
+Launch/resume: `experiments/trainers/train_dist.sh [--c]`. It also symlinks the trainer into the nnU-Net
 package. nnU-Net's built-in end-of-training validation is skipped for this trainer (it assumes
 2 output channels); inference will need our own script that also exports the distance channel.
 Attach with `tmux attach -t nndist` (detach: Ctrl-b d). Training curves:
 `data/nnunet/results/Dataset001_Vesuvius/<trainer>__nnUNetResEncUNetMPlans__3d_fullres_160/fold_0/progress.png`.
 
-### Reference model diagnosis (val, raw argmax; `scripts/diag_preds.py`)
+### Reference model diagnosis (val, raw argmax; `experiments/diagnostics/diag_preds.py`)
 - Predicted sheets are **too thick**: 3.8 vs 3.1 voxels in GT; foreground voxels 1.13× GT.
 - **Specks dominate Topo:** median 17 predicted components vs 7 in GT. 9 of them are under
   1000 voxels, and about 5 per volume overlap no GT sheet.
 - Merges are rare (0.35 per volume); splits average 1.9 per volume.
 - Per scroll: 26010 is best (0.68); 26002 (0.48) and 35360 (0.51) are worst.
-- Inference takes about 11 s per volume on the A100 (`scripts/predict_nnref_val.sh`). Probabilities are in
+- Inference takes about 11 s per volume on the A100 (`experiments/legacy/predict_with_nnunet.sh`). Probabilities are in
   `outputs/val/nnref_pred/`.
-- Scoring scripts: `scripts/score_dir.py` (a directory of tifs) and `scripts/sweep_pp.py`
+- Scoring scripts: `scripts/evaluate.py --masks` (a directory of tifs) and `experiments/postprocessing/sweep_threshold.py`
   (threshold × min-component-size sweep on probabilities).
 
-### Error viewer (`scripts/error_viewer.py`)
+### Error viewer (`experiments/viewers/error_viewer.py`)
 - `find` locates specks, merges (bridge voxels), splits, holes and cavities. Holes and cavities
   come from the scorer's own Betti matching. It saves fixed crops to `outputs/viewer/cases.json`
   (12 cases from 10 val volumes).
@@ -209,7 +243,7 @@ Points lost per component, summing to 1 − 0.578 = 0.422:
 4. Checked on our data: predictions have far more 6-connected than 26-connected pieces
    (vol 11460685: 13 vs 71); GT is identical under both (10/10). We inferred the scorer's 6-connectivity
    from these counts; we did not read the Betti-Matching C++ code.
-5. Wrote our own plug (`scripts/postprocess.py`; 1st-place code not used) and scored it.
+5. Wrote our own plug (`vesuv/postprocess.py`; 1st-place code not used) and scored it.
 
 **Root cause:** the scorer's Betti matching treats foreground as **6-connected** (face neighbours
 only). Predicted sheets are often joined only through edge or corner neighbours, so one sheet becomes
@@ -221,7 +255,7 @@ diagnosis that the same diagonal contacts also *fragment* sheets (Topo dim 0, an
 not only "small holes", and the measured size of the effect on a stock nnU-Net. This is analysis, not a
 novel method.
 
-**Renders** (`scripts/render_diag_contacts.py` → `outputs/viewer/diag_contacts/`): 24×24 z-slice
+**Renders** (`experiments/viewers/render_diag_contacts.py` → `outputs/viewer/diag_contacts/`): 24×24 z-slice
 zooms coloured by 3D 6-connected piece; red circles mark plugged voxels. Observations:
 - The breaks sit where the prediction **thins to a 1-voxel staircase** on a slanted sheet, while
   GT is about 3 voxels thick there. Thinness, not only slant, causes them.
@@ -247,12 +281,12 @@ The current plug handles edge contacts only.
 
 ![merge example, vol 677662996](figures/merge_677662996.png)
 
-*Merge example from the error viewer (`scripts/error_viewer.py`). Sheets are seen edge-on and GT
+*Merge example from the error viewer (`experiments/viewers/error_viewer.py`). Sheets are seen edge-on and GT
 sheets are coloured in order along the normal. The thin orange GT sheet between blue and purple is
 missing from the prediction: the blue predicted piece covers both GT sheets, a merge that VOI
 penalises.*
 
-Probe on 6 volumes (`scripts/plug_probe.py`):
+Probe on 6 volumes (`experiments/diagnostics/plug_probe.py`):
 - **Plug** (add the higher-probability voxel wherever two foreground voxels touch only across an
   edge, 3 plane pairs): 0.574 → **0.610** mean. Dim-0 components drop from 94 to 36, about the GT
   count. Corner diagonals are not handled yet, and holes *increase* (301 → 448) because the joined
@@ -260,7 +294,7 @@ Probe on 6 volumes (`scripts/plug_probe.py`):
 - **6-dilation:** 0.600. Holes drop from 301 to 2, but SurfaceDice falls about 0.04 from thickening.
 - Next step: plug edge and corner diagonals, then fill only the tiny 1-voxel holes without thickening.
 
-### Post-processing evaluation, all 79 val (`scripts/eval_pp.py` → `outputs/val/pp_eval.csv`)
+### Post-processing evaluation, all 79 val (`experiments/postprocessing/eval_variants.py` → `outputs/val/pp_eval.csv`)
 
 | Variant | Score | Topo | SDice | VOI | pieces pred / GT | holes pred / GT (matched) |
 |---|---|---|---|---|---|---|
@@ -274,7 +308,7 @@ Probe on 6 volumes (`scripts/plug_probe.py`):
   real problem. VOI and SurfaceDice are unchanged and thickness is unchanged (the plug adds <0.1% voxels).
 - **Pieces are now mostly fixed:** median 4 extra per volume. The mean (71) is driven by a few volumes:
   the top 5 hold 51% of the extra pieces (e.g. vol 628488599: 1031 vs 42).
-  Probe (`scripts/probe_leftovers.py`): in vol 26894125 the prediction is 10 pieces before the scorer
+  Probe (`experiments/diagnostics/probe_leftovers.py`): in vol 26894125 the prediction is 10 pieces before the scorer
   removes label-2 voxels and **100 after**. Predictions extend into ignored regions, and the mask cuts
   them into slivers. This is the "label 2 issue" from the 2nd-place write-up. We cannot see label 2 at
   test time (only the 3-voxel border).
@@ -300,7 +334,7 @@ Cited closing / fill_holes on top (`outputs/val/pp_eval_close.csv`, 79 val):
 
 ### Idea #2 (ours): thickness re-rendering from the probability ridge — negative result (2026-12-06)
 
-Method (`scripts/postprocess.py`: `ridge_surface`, `render_from_ridge`): smooth the probability (σ=1);
+Method (`vesuv/postprocess.py`: `ridge_surface`, `render_from_ridge`): smooth the probability (σ=1);
 for voxels > 0.3, take the sheet normal as the Hessian eigenvector with the most negative eigenvalue;
 keep voxels that are a local maximum along it (the ridge); redraw everything within radius r of the
 ridge; then cc20k + watertight as in the baseline.
@@ -315,7 +349,7 @@ ridge; then cc20k + watertight as in the baseline.
 
 - Thickness becomes right (fg ratio 1.04) and holes halve, but **pieces increase** (the ridge is patchy
   where the model is unsure) and **VOI does not improve**. Net −0.014.
-- **Why VOI did not improve** (`scripts/probe_ridge_offset.py`, 6 volumes): the ridge is often not
+- **Why VOI did not improve** (`experiments/diagnostics/probe_ridge_offset.py`, 6 volumes): the ridge is often not
   at the GT centre. Of the ridge voxels, ~70% are inside GT but mostly on its outer layer, and ~30% lie
   1–2 voxels outside it. The r=1 rendering covers only 66% of GT voxels. The model's probability peak is
   offset from the label's centre by about 1 voxel, so a thin, exactly sized sheet misses the label.
@@ -327,7 +361,7 @@ ridge; then cc20k + watertight as in the baseline.
 
 ### Idea #1 (ours): persistence-guided hole fill — works mechanically, no score gain (2026-12-06)
 
-Method (`persistence_fill` in `scripts/postprocess.py`): cripser (cubical Ripser 0.0.39,
+Method (`persistence_fill` in `vesuv/postprocess.py`): cripser (cubical Ripser 0.0.39,
 V-construction = face connectivity like the scorer) on `1 − prob`, about 16–22 s per 320³ volume on CPU.
 Holes alive at thr 0.3 that die within `delta` lower are filled with their local band region
 (thr − δ < p ≤ thr, containing the death voxel). Guard rails: size ≤ 2000 voxels, touching one sheet only.
@@ -346,6 +380,197 @@ Holes alive at thr 0.3 that die within `delta` lower are filled with their local
   Persistence also shows 56 of 74 pieces in a volume are weak (they merge with another piece within a
   0.05 threshold drop), i.e. fragments that could be reconnected if we can tell same sheet from
   neighbouring sheet.
+
+### Idea A result: distance-to-sheet head — negative result (2026-12-07, 79 val, `outputs/val/dist_eval.csv`)
+
+Inference: `experiments/trainers/predict_dist.py` (our standalone inference, 3 output channels). The distance channel
+is learned well (MAE 0.21 voxels against the true distance on one volume).
+
+| Model / rendering | Score | Topo | SDice | VOI | fg ratio |
+|---|---|---|---|---|---|
+| Reference model, thr 0.5 | 0.5776 | 0.256 | 0.869 | 0.562 | 1.13 |
+| Reference model, baseline PP (thr 0.3 + cc20k + watertight) | **0.6108** | 0.354 | 0.875 | 0.567 | 1.38 |
+| Dist model, thr 0.5 | 0.5805 | 0.264 | 0.871 | 0.562 | 1.14 |
+| Dist model, baseline PP | 0.6101 | 0.351 | 0.876 | 0.567 | 1.39 |
+| Dist model, render d ≤ 0.75 | 0.5940 | 0.341 | 0.843 | 0.562 | 0.98 |
+| Dist model, render d ≤ 1.0 | 0.6013 | 0.345 | 0.860 | 0.562 | 1.21 |
+| Dist model, render d ≤ 1.25 | 0.6025 | 0.349 | 0.863 | 0.560 | 1.49 |
+| Dist model, p > 0.3 OR d ≤ 1.0 | 0.6093 | 0.351 | 0.875 | 0.565 | 1.42 |
+
+- **The auxiliary head does not improve segmentation:** 0.6101 vs 0.6108 (tie, within noise).
+- **Distance rendering is worse than threshold rendering.** Getting thickness right (d ≤ 0.75 gives 0.98× GT
+  volume) does not raise VOI (0.562 at every setting) and lowers SurfaceDice and Topo (more holes).
+- Combined with the ridge result: **VOI is insensitive to thickness calibration for our models.** The
+  oracle's +0.27–0.44 assumed perfect position; with ±1 voxel position uncertainty, thinner sheets swap
+  prediction-only voxels for GT-only voxels. Thickness is **not** the lever we hypothesised.
+- Quick set check on these new results: same ordering as full except d ≤ 1.0 vs d ≤ 1.25 (full: 0.601/0.603,
+  quick: 0.599/0.592). Differences < ~0.01 on the quick set are noise, as expected.
+
+### Ceiling tests for piece repair (20 val volumes, baseline 0.6285)
+
+| Oracle (uses GT, best case only) | Score | Δ | pieces pred / GT |
+|---|---|---|---|
+| **Fragment stitching**: fill gaps (≤ ~20 vox) between predicted pieces lying on the same GT sheet (`experiments/oracles/oracle_stitch.py`) | 0.6306 | **+0.002** | 123 / 28 |
+| **Drop false pieces**: remove predicted pieces (after the ignore mask) that touch no GT sheet (`experiments/oracles/oracle_pieces.py`) | 0.6424 | **+0.014** | 81 / 28 |
+
+- Stitching is **not worth building**: our prediction splits only 0.6 GT sheets per volume. The surface
+  continuation idea (user's, brainstormed 2026-12-06) is shelved on this evidence.
+- About 12 pieces per volume (~20k voxels) touch no GT sheet: unlabelled real sheets (cf. vol 677662996),
+  ignore-mask slivers and false positives. Even perfect removal gains only +0.014, and it cannot be done
+  without GT.
+- Still ~81 pieces vs 28 in GT after the oracle: the rest come from the scorer's octant tiling and 6-connectivity
+  of pieces that do overlap GT. The remaining Topo gap is mostly a **metric/annotation artefact**, so
+  further post-processing gains look small. Effort should go to the model (idea A) and the submission.
+
+### Ceilings for merge splitting (ideas C/E) and annotated-region prediction (#3) — quick set, 14 vols
+
+`experiments/oracles/oracle_merge_ignore.py` → `outputs/val/oracle_merge_ignore_quick.csv`
+
+| Oracle (GT-based best case) | Score | Topo | VOI | VOI split | VOI merge |
+|---|---|---|---|---|---|
+| baseline | 0.6106 | 0.347 | 0.566 | 1.342 | 1.240 |
+| ~~merge oracle (voxel cut)~~ — **buggy, see below** | ~~0.6015~~ | | | | |
+| ignore oracle: cut with the true annotated region, then remove small pieces | 0.6153 | 0.362 | 0.566 | 1.340 | 1.241 |
+
+- **Correction (2026-12-07, prompted by the user):** the first merge oracle was wrong and lowered the score,
+  which a correct ceiling cannot do. Bug 1: its "border" test also fired against empty space, shaving the
+  whole outer surface of merged pieces (pieces 155 → 260). Bug 2 (after the fix): cutting a bridge in the
+  middle leaves stubs that become separate pieces inside the scorer's octant tiles. A version that deletes
+  bridge material (voxels > 2 from GT in merged pieces) passes synthetic tests (bridge: 0.887 → 0.898 =
+  never-bridged; touching sheets: 0.508 → 0.907) but still fragments real sheets where the prediction
+  extends past the annotated sheet end (0.6045, pieces 266). **Voxel-editing ceilings have side effects.**
+- **Clean measurement instead** (`experiments/oracles/merge_voi_cost.py`, quick set): keep every voxel, only relabel
+  predicted pieces covering ≥ 2 GT sheets to their nearest GT sheet, and recompute VOI exactly as the
+  scorer does. VOI 0.5662 → 0.5680 (merge term 1.240 → 1.168, split term 1.342 → 1.395), i.e. **+0.0007 score**.
+  Merges are rare (0.43 merged pieces per volume). Their Topo effect is bounded by a few piece
+  matches per merged volume, estimated at ≲ +0.002. **Conclusion unchanged: ideas C/E have no meaningful ceiling,
+  but now it is properly measured.**
+- Other ceilings re-checked for the same failure mode: the stitch oracle only *adds* GT voxels and the
+  drop-pieces oracle only removes whole pieces (both behaved sensibly, ≥ baseline); the hole ceiling was
+  analytical. No voxel-cutting there.
+- Annotated-region prediction (#3) has a ceiling of +0.005. Not worth a training run; metric gaming anyway.
+- **Why VOI "merge" is 1.24 although merges are rare:** VOI is computed on the union of pred and GT foreground.
+  Predicted-only voxels (40% of the union) are all GT background, a single GT label spanning every predicted
+  piece. That makes H(PR|GT), the "merge" term, large. Likewise GT-only voxels (15%) are all PR background,
+  which inflates the "split" term. **Both VOI terms are dominated by voxel position/thickness disagreement, not
+  by topology.** Thinning trades one term for the other (ridge, distance results). Only better localisation
+  lowers both.
+- Conclusion: post-processing for this model is effectively exhausted. The remaining lever is
+  localisation accuracy of the model itself.
+
+### Where the remaining score is (2026-12-07, quick set, reference model + baseline PP = 0.6106)
+
+`experiments/oracles/gap_decomposition.py`, `experiments/diagnostics/piece_anatomy.py`, `experiments/oracles/oracle_slivers.py`
+
+**Voxel composition of pred ∪ GT:** agree 45% | pred-only within 2 vox of GT 27% | pred-only far (>2)
+12% | GT-only within 2 vox of pred 11% | GT-only far (missed) 6%.
+
+| Fix with GT (voxel oracle; Topo column unreliable for voxel edits) | VOI | SDice |
+|---|---|---|
+| baseline | 0.566 | 0.881 |
+| fix extra (remove pred > 2 vox from GT) | 0.574 | 0.951 |
+| fix missed (add GT > 2 vox from pred) | 0.558 | 0.933 |
+| **fix near band (within 2 vox: replace by GT)** | **0.862** | 0.968 |
+| GT shifted by 1 voxel | 0.634 | 1.000 |
+
+- **VOI is almost entirely the ±2-voxel position band**, not missing or extra sheets. A *perfect* prediction
+  shifted by 1 voxel only reaches VOI 0.634. With labels only accurate to ±1 voxel, realistic VOI headroom
+  is small (~+0.07 VOI ≈ +0.02 score at most).
+- **SurfaceDice** headroom is split between extra far voxels (incl. unlabelled real sheets) and missed regions.
+- **Topo is the largest gap** (0.35 vs 0.68 for 1-voxel-shifted GT). Anatomy of the pieces it counts
+  (6-conn, per octant): GT 38 per volume, prediction 163, of which **122 are ≤ 10-voxel slivers that touch
+  the ignore boundary and overlap no GT**. They are created by the scorer's own label-2 mask clipping our
+  sheets that run in the unannotated region.
+- **Sliver ceiling** (cut with the true label-2 mask, remove 6-connected pieces ≤ k): 0.6106 → **0.645
+  (k=10) / 0.650 (k=1000)**, Topo 0.347 → 0.477, VOI/SDice unchanged. **+0.04, the biggest lever found.**
+  The earlier "#3 ceiling +0.005" was wrong: it removed small pieces with 26-connectivity over the whole
+  volume, where slivers stay attached diagonally or across octants to big pieces.
+- The annotated region is not a fixed band around GT sheets (annotated background lies up to 21–75 vox
+  from GT; ignored voxels start 1–3 vox from GT). Whether it can be predicted from the image is unknown.
+  This is exploiting an annotation/evaluation artefact; report it as such. 2nd place noticed "label 2
+  artefacts" but only knew the 3-voxel border.
+
+### Proof that the "crumbs" come from the scorer's ignore mask (2026-12-07, quick set)
+
+`experiments/diagnostics/prove_crumbs.py` → `outputs/val/crumbs_quick.csv`, renders in `outputs/viewer/crumbs/`
+
+0. **Local scorer = Kaggle scorer:** fresh download of `sohier/vesuvius-metric-resources` →
+   `leaderboard.py`/`toposcore.py` have identical MD5 to ours; demo notebook parameters identical. The
+   scorer sets predictions to 0 inside label 2 (`pr_eval = np.where(ign, 0, pr_raw)`, leaderboard.py:164)
+   and counts 6-connected features per octant tile (`_SPLITS = (2, 2, 2)`). It does not clean up afterwards.
+1. **Crumb** = a 6-connected piece of (prediction ∧ annotated) in an octant, ≤ 10 voxels, overlapping
+   no GT. **122 per volume** (GT has 38 pieces in total).
+2. **99.5%** of crumbs touch the ignore boundary.
+3. **Provenance:** before the scorer's mask, **96%** of crumb voxels belonged to a > 10k-voxel piece of our
+   prediction (3.4% to 1k–10k pieces); only 0.5% were tiny already. **The mask creates them.**
+4. **Removing exactly the crumb voxels** (nothing else): 0.6106 → **0.6474**, Topo 0.347 → 0.469,
+   pieces 155 → 33 (GT 31). SDice and VOI unchanged.
+5. Renders: our sheets (yellow) run along the edge of the ignored region, often an **unlabelled real sheet
+   right at the annotation boundary**. The boundary clips single voxels off them (red), which survive as pieces.
+
+![crumbs](figures/crumbs_628488599.png)
+
+*Vol 628488599, three consecutive z-slices. Blue = ignored. Yellow = our sheet inside the ignored region
+(deleted by the scorer). Green = our sheet the scorer keeps. Magenta = GT. Red = crumbs. Our sheet runs
+along the annotation boundary; the jagged boundary leaves single voxels on the annotated side.*
+
+- Interpretation: the model predicts a real sheet; the annotators drew the boundary of the annotated region
+  right along it without labelling it. The evaluation cuts the sheet and counts the leftovers as false pieces.
+- This accounts for +0.037 of the gap. The rest of Topo (0.47 vs 0.68 for 1-voxel-shifted GT) and VOI's
+  position sensitivity are separate.
+
+### What is left of Topo after the crumbs (2026-12-07, quick set)
+
+`experiments/diagnostics/topo_remaining.py`, `experiments/diagnostics/gt_holes.py`, `experiments/diagnostics/pred_holes_origin.py`
+
+Topo = weighted F1 per feature type over the 8 octant tiles: pieces (w .34), holes (w .33), cavities (w .33);
+a type that appears in neither pred nor GT is dropped and the weights renormalised.
+
+| Prediction without crumbs (14 vols, mean) | matched | predicted | GT |
+|---|---|---|---|
+| pieces | 24.6 | 33.1 | 30.6 |
+| holes | 0.1 | 415.5 | 40.9 (median 2; one volume has 497) |
+
+- Pieces F1 ≈ 0.77 is fine now. **The hole term is ~0 in every volume**, and that alone costs about a third of Topo.
+- If holes were perfect: Topo 0.469 → 0.869. If pieces were perfect: 0.469 → 0.572.
+- **All-or-nothing per volume:** where GT has 0 holes and we predict 0, the hole type drops out and Topo =
+  pieces F1 (vols 602831951: 0.877, 2741330005: 0.966). With 14 predicted holes and none in GT
+  (vol 1845578058) Topo is 0.476. A single predicted hole costs ~0.4 Topo there.
+- **GT holes are real, not pinholes:** closing GT with r=1/2 leaves the count unchanged (40.9 → 40.7/44.5).
+  We match ~none of them; even GT shifted by 1 voxel matches only 9 of 41.
+- **Our holes are in our sheets, not made by the scorer:** median 618 holes before the ignore mask, 240 after
+  (the mask removes many of them). So unlike crumbs, these are fixable by us.
+- **Key consequence:** since we match ~0 GT holes anyway, predicting **zero** holes is never worse for
+  the hole term (F1 = 0 either way where GT has holes) and gains the whole term where GT has none. On the
+  full val set (crumbs present), the earlier estimate of that gain was +0.020; quick set: 4 of 14 volumes
+  have 0 GT holes. The costs come from voxels added to close holes (VOI/SDice) and possible bridges.
+- So far: watertight plug, closing r=3, fill_holes and persistence fill (δ 0.05–0.1) reduce holes but never
+  to 0 in most volumes.
+
+### Tolerant recall loss — negative result (2026-12-08, 79 val, `outputs/val/tol_eval.csv`)
+
+| Model + PP (cc20k + watertight) | Score | Topo | SDice | VOI | holes pred (GT 12) | fg ratio |
+|---|---|---|---|---|---|---|
+| Reference, thr 0.3 | **0.6108** | 0.354 | 0.875 | 0.567 | 267 | 1.38 |
+| Tol-recall, thr 0.3 | 0.5866 | 0.274 | 0.871 | 0.571 | 1814 | 1.53 |
+| Tol-recall, thr 0.4 | 0.5934 | 0.293 | 0.877 | 0.567 | 1869 | 1.38 |
+| Tol-recall, thr 0.5 | 0.5922 | 0.292 | 0.877 | 0.565 | 2079 | 1.24 |
+| Tol-recall, thr 0.6 | 0.5877 | 0.286 | 0.871 | 0.563 | 2676 | 1.10 |
+
+- **The opposite of the intended effect: ~7× more holes**, so Topo drops by about 0.06. nnU-Net's own val Dice rose
+  slightly (0.588 → 0.595), so the voxel overlap is fine; the topology is worse.
+- **Why:** the term only requires the *maximum* probability within 1 voxel to be high. The cheapest way to
+  satisfy it is a **speckled band**: high values at scattered voxels, dips in between. The render shows
+  blotchy probability inside sheets for the tol model vs smooth bands for the reference. The dips become
+  pinholes and enclosed cavities (vol 628488599: 25 → 854 enclosed background pockets, holes 1484 → 7863
+  before the scorer's mask). A max-pool based recall term rewards sparse peaks, not continuity. Lesson for the
+  write-up: a continuity loss must constrain the *minimum*/all voxels along the sheet (e.g. on a smoothed or
+  min-pooled prediction, or a topological loss), not the local maximum.
+
+![speckle](figures/tol_recall_speckle_628488599.png)
+
+*Vol 628488599, z=153. Left: CT with GT (magenta). Middle: reference vs tolerant-recall probability (white = p > 0.3).
+The tol model's bands are speckled inside. Right: enclosed cavities (red) in the tol model's mask.*
 
 ## Model-side options (written 2026-12-06, to pick one run for the GPU)
 
@@ -366,6 +591,12 @@ mask vs distance rendering).
 
 ## Decisions log
 
+- 2026-12-07: **Dropped "predict the annotated region" (idea #3).** Ignore regions are wraps the annotators
+  chose not to trace; which wraps is a per-volume human choice, not visible in the CT. A predictor
+  would delete real, labelled sheets whenever it guesses wrong, and deleting real sheets is wrong for the
+  downstream task anyway. The crumb finding (+0.037 lost by every model, unfixable without the hidden masks)
+  is reported as an evaluation diagnosis instead.
+
 - 2026-12-05: Validation = 10% random volumes stratified by scroll, seed 42 (79 val), chosen
   to approximate the leaderboard. Not yet checked: spatial overlap between volumes.
 - 2026-12-05: Reference nnU-Net trains on the split, not on all data, so it can be scored
@@ -375,3 +606,14 @@ mask vs distance rendering).
 - 2026-12-05: Deprecated volumes excluded from training and validation.
 - 2026-12-05: The submission notebook is built from `kaggle/submission/infer.py`,
   so the same code runs locally and on Kaggle.
+- 2026-12-08: **Codebase restructured** (user request). `vesuv/` package = everything that produces the score
+  (data, inference.Predictor, postprocess, pipeline, metric), `scripts/` = pipeline entry points (prepare_data,
+  train.sh, predict, evaluate, package_kaggle_model), `experiments/` = everything else, grouped, with an index
+  README. Splits moved to tracked `configs/splits.json`. Verified after the move: evaluate.py reproduces 0.6106
+  on val_quick; the full Kaggle flow run locally gives 0.6108; prepare_data.py is idempotent (identical plans/split
+  checksums); two experiments re-run with identical results; all experiment imports resolve.
+  Pipeline order fixed as threshold → watertight → remove < 20k (the order validated at 0.611); submission
+  59455924 had used remove → watertight (0.6068 vs 0.6066 on 4 volumes, i.e. equivalent).
+- 2026-12-08: **Final model training started**: `scripts/train.sh all` (stock recipe, all 786 volumes, 1000 epochs),
+  tmux `train_all`, 18:46, ETA ~10:00 on 12-09. nnU-Net runs a "validation" on all 786 training volumes after
+  training (~2.5 h); `checkpoint_final.pth` exists before that and is all we need.
