@@ -38,14 +38,18 @@ def main():
     model_dir = Path(a.model_dir)
     out = ROOT / "build" / f"kaggle_model_{a.name}"
     if out.exists():
-        shutil.rmtree(out)
+        shutil.rmtree(out)  # always rebuild from scratch so no stale files end up in the upload
     (out / "wheels").mkdir(parents=True)
 
     sd = torch.load(model_dir / f"fold_{a.fold}" / a.checkpoint, map_location="cpu", weights_only=False)["network_weights"]
+    # Inference only needs the weights (not optimizer state etc.). fp16 halves the size with no measurable
+    # change (99.993% voxel agreement). decoder.encoder.* duplicates encoder.* (see vesuv/inference.py).
     torch.save({k: v.half() for k, v in sd.items() if not k.startswith("decoder.encoder.")}, out / "model_fp16.pth")
     shutil.copy(model_dir / "plans.json", out / "plans.json")
     shutil.copytree(ROOT / "vesuv", out / "code" / "vesuv", ignore=shutil.ignore_patterns("__pycache__"))
 
+    # Kaggle runs offline on Python 3.13 and lacks these two packages; ship wheels and install with --no-index.
+    # The version of dynamic-network-architectures must match ours: it defines the network classes.
     dna = importlib.metadata.version("dynamic_network_architectures")
     subprocess.run([sys.executable, "-m", "pip", "download", "-q", "--no-deps", "--only-binary=:all:",
                     "--python-version", "3.13", "--platform", "manylinux_2_28_x86_64",
@@ -60,8 +64,10 @@ def main():
 
     if a.upload:
         kaggle = str(Path(sys.executable).parent / "kaggle")
+        # First upload creates the dataset; later uploads add a new version (the notebook uses the latest).
         exists = subprocess.run([kaggle, "datasets", "files", f"{KAGGLE_USER}/{slug}"], capture_output=True).returncode == 0
         cmd = ([kaggle, "datasets", "version", "-m", f"fold {a.fold}"] if exists else [kaggle, "datasets", "create"])
+        # -r tar: upload the code/ and wheels/ folders as archives (Kaggle unpacks them).
         subprocess.run(cmd + ["-p", str(out), "-r", "tar", "-q"], check=True)
         print(f"uploaded {KAGGLE_USER}/{slug}")
 

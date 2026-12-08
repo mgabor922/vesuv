@@ -33,6 +33,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     vids = load_split(a.split)
     for i, vid in enumerate(vids, 1):
+        # One volume at a time: the sliding window already fills the GPU (27 windows x 8 flips per volume).
         t = time.time()
         save_probability(out / f"{vid}.npz", predictor.surface_probability(read_volume(image_path(vid))))
         print(f"{i}/{len(vids)} {vid} {time.time() - t:.1f}s", flush=True)

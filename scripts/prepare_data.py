@@ -27,7 +27,13 @@ PLANS = "nnUNetResEncUNetMPlans"
 
 
 def make_split(meta: pd.DataFrame) -> dict:
-    if SPLITS_FILE.exists():
+    """Random 10% of each scroll as validation (scroll-stratified so every scroll is represented).
+
+    A random volume split (not whole held-out scrolls) was chosen to resemble the leaderboard, whose hidden
+    volumes come from the same scrolls. Caveat: neighbouring volumes of a scroll may overlap or touch,
+    which would make validation optimistic (not checked; the leaderboard came out ~0.02-0.04 lower).
+    """
+    if SPLITS_FILE.exists():  # never overwrite: val_quick and all reported numbers depend on this split
         print(f"split exists: {SPLITS_FILE}")
         return json.loads(SPLITS_FILE.read_text())
     val = meta.groupby("scroll_id", group_keys=False).sample(frac=VAL_FRAC, random_state=SEED)
@@ -40,16 +46,19 @@ def make_split(meta: pd.DataFrame) -> dict:
 
 
 def export_raw(meta: pd.DataFrame) -> None:
+    """nnU-Net's raw dataset format: imagesTr/{id}_0000.tif (channel 0) and labelsTr/{id}.tif + dataset.json."""
     raw = NNUNET_DIR / "raw" / DATASET
     img_dir, lbl_dir = raw / "imagesTr", raw / "labelsTr"
     img_dir.mkdir(parents=True, exist_ok=True)
     lbl_dir.mkdir(parents=True, exist_ok=True)
+    # The TIFFs store no voxel size; nnU-Net's TIFF reader looks for a json next to each file. Isotropic 1.0
+    # is what the metric assumes too.
     spacing = json.dumps({"spacing": [1.0, 1.0, 1.0]})
     for vid in meta.id:
         for src, dst in [(RAW_DIR / "train_images" / f"{vid}.tif", img_dir / f"{vid}_0000.tif"),
                          (RAW_DIR / "train_labels" / f"{vid}.tif", lbl_dir / f"{vid}.tif")]:
             if not dst.exists():
-                os.symlink(src, dst)
+                os.symlink(src, dst)  # symlinks, not copies: the volumes are ~26 GB
             dst.with_suffix(".json").write_text(spacing)
     # nnU-Net treats a label named "ignore" (the highest one) as unlabeled: excluded from the loss.
     (raw / "dataset.json").write_text(json.dumps({
@@ -58,6 +67,12 @@ def export_raw(meta: pd.DataFrame) -> None:
 
 
 def plan_and_preprocess() -> None:
+    """nnU-Net fingerprint + plan + preprocess (~10 min, ~44 GB), and our 160³ configuration.
+
+    ResEnc-M planner: residual-encoder U-Net sized for ~9-11 GB VRAM (nnU-Net docs); it chose patch 128³ / batch 2.
+    We add '3d_fullres_160' (patch 160³ as in the 2nd-place model, more context per window; ~54 s/epoch
+    on an A100). It inherits network and preprocessing from '3d_fullres', so the same preprocessed data serves both.
+    """
     plans_file = NNUNET_DIR / "preprocessed" / DATASET / f"{PLANS}.json"
     if plans_file.exists():
         print(f"preprocessed data exists: {plans_file.parent}")
@@ -76,6 +91,8 @@ def plan_and_preprocess() -> None:
 
 
 def write_nnunet_split(split: dict) -> None:
+    """nnU-Net uses splits_final.json if present (instead of its own 5-fold CV): fold 0 = our split.
+    Fold 'all' (final model) ignores it and trains on every case."""
     folds = [{"train": [str(i) for i in split["train"]], "val": [str(i) for i in split["val"]]}]
     (NNUNET_DIR / "preprocessed" / DATASET / "splits_final.json").write_text(json.dumps(folds, indent=1))
 

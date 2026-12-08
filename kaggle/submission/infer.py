@@ -36,6 +36,7 @@ def read_volume(path) -> np.ndarray:
 
 
 def find_dir(marker: str, env: str) -> Path:
+    """Folder containing `marker` under /kaggle/input (or the env-var override, used for local runs)."""
     if env in os.environ:
         return Path(os.environ[env])
     # Kaggle's mount layout has changed over time (e.g. /kaggle/input/competitions/<slug>), so search for it.
@@ -47,7 +48,8 @@ def find_dir(marker: str, env: str) -> Path:
 
 DATA_DIR = find_dir("test.csv", "VESUV_DATA_DIR")
 WORK_DIR = Path(os.environ.get("VESUV_WORK_DIR", "/kaggle/working"))
-PREDICTOR = os.environ.get("VESUV_PREDICTOR", "model")
+PREDICTOR = os.environ.get("VESUV_PREDICTOR", "model")  # "empty" = smoke test without a model
+# 8-flip mirror TTA, as validated. ~100 s per volume per T4; without it ~8x faster if time ever runs short.
 MIRROR = os.environ.get("VESUV_MIRROR", "1") == "1"
 print("DATA_DIR =", DATA_DIR, "| predictor =", PREDICTOR, "| mirror TTA =", MIRROR)
 
@@ -58,12 +60,14 @@ MASK_DIR.mkdir(parents=True, exist_ok=True)
 # %%
 N_GPU = 1
 if PREDICTOR == "model":
+    # The model dataset (scripts/package_kaggle_model.py): weights, plans.json, code/vesuv, wheels/.
     MODEL_DIR = find_dir("plans.json", "VESUV_MODEL_DIR")
     wheels = sorted((MODEL_DIR / "wheels").glob("*.whl"))
+    # Internet is off on Kaggle: install the shipped wheels offline. Skipped locally (packages already there).
     if wheels and "VESUV_MODEL_DIR" not in os.environ:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-index", "--no-deps",
                         *map(str, wheels)], check=True)
-    sys.path.insert(0, str(MODEL_DIR / "code"))
+    sys.path.insert(0, str(MODEL_DIR / "code"))  # makes the shipped `vesuv` package importable
     import torch
     from vesuv.inference import Predictor
     from vesuv.pipeline import probability_to_mask
@@ -71,12 +75,14 @@ if PREDICTOR == "model":
     N_GPU = max(torch.cuda.device_count(), 1)
     WEIGHTS = sorted(MODEL_DIR.glob("*.pth"))[0]
     print("weights:", WEIGHTS.name, "| GPUs:", N_GPU, [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())])
+    # One model copy per GPU (Kaggle: 2x T4); each worker thread below uses its own.
     PREDICTORS_GPU = [Predictor(WEIGHTS, MODEL_DIR / "plans.json", device=f"cuda:{i}", mirror=MIRROR)
                       for i in range(N_GPU)]
 
 
 def predict_model(volume: np.ndarray, gpu: int = 0) -> np.ndarray:
-    with torch.cuda.device(gpu):
+    """Sheet probability on this worker's GPU, then the same post-processing as local evaluation."""
+    with torch.cuda.device(gpu):  # make any implicit CUDA allocation land on this worker's GPU
         prob = PREDICTORS_GPU[gpu].surface_probability(volume)
     return probability_to_mask(prob)
 
@@ -97,12 +103,16 @@ t0 = time.time()
 
 
 def worker(gpu: int):
+    """Predict every N_GPU-th volume on GPU `gpu`.
+
+    Threads (not processes) suffice: most of the time is spent in CUDA kernels and numpy, which release the GIL.
+    """
     for vid in ids[gpu::N_GPU]:
         t = time.time()
         volume = read_volume(DATA_DIR / "test_images" / f"{vid}.tif")
         mask = predict(volume, gpu).astype(np.uint8)
-        assert mask.shape == volume.shape, (mask.shape, volume.shape)
-        tifffile.imwrite(MASK_DIR / f"{vid}.tif", mask)
+        assert mask.shape == volume.shape, (mask.shape, volume.shape)  # the scorer requires identical shapes
+        tifffile.imwrite(MASK_DIR / f"{vid}.tif", mask)  # uncompressed: needs no imagecodecs; the zip compresses
         print(f"[gpu{gpu}] {vid}: shape={volume.shape} fg_frac={mask.mean():.4f} "
               f"{time.time() - t:.1f}s (total {time.time() - t0:.0f}s)", flush=True)
 
@@ -110,6 +120,7 @@ def worker(gpu: int):
 with ThreadPoolExecutor(N_GPU) as ex:
     list(ex.map(worker, range(N_GPU)))
 
+# Kaggle scores /kaggle/working/submission.zip: one {id}.tif per test volume at the top level of the zip.
 with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for p in sorted(MASK_DIR.glob("*.tif")):
         zf.write(p, arcname=p.name)
