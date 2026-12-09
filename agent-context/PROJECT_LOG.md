@@ -265,7 +265,7 @@ zooms coloured by 3D 6-connected piece; red circles mark plugged voxels. Observa
   so the edge plug alone is not enough (corner contacts are not handled yet).
 - Untested hypothesis (user): breaks concentrate where the sheet normal is oblique to the voxel axes.
 
-![diagonal contacts, vol 60272894](figures/diag_contact_60272894.png)
+![diagonal contacts, vol 60272894](../docs/figures/diag_contact_60272894.png)
 
 *Vol 60272894, one z-slice, 24×24 voxels. Colour = 3D 6-connected piece (face neighbours only,
 as the topology score counts). Left: GT, a ~3-voxel-thick slanted band. Middle: the raw prediction
@@ -279,7 +279,7 @@ Contact types: an **edge contact** means two voxels differ by one step in two ax
 edge); a **corner contact** means they differ in all three axes (they share only a corner point).
 The current plug handles edge contacts only.
 
-![merge example, vol 677662996](figures/merge_677662996.png)
+![merge example, vol 677662996](../docs/figures/merge_677662996.png)
 
 *Merge example from the error viewer (`experiments/viewers/error_viewer.py`). Sheets are seen edge-on and GT
 sheets are coloured in order along the normal. The thin orange GT sheet between blue and purple is
@@ -508,7 +508,7 @@ is learned well (MAE 0.21 voxels against the true distance on one volume).
 5. Renders: our sheets (yellow) run along the edge of the ignored region, often an **unlabelled real sheet
    right at the annotation boundary**. The boundary clips single voxels off them (red), which survive as pieces.
 
-![crumbs](figures/crumbs_628488599.png)
+![crumbs](../docs/figures/crumbs_628488599.png)
 
 *Vol 628488599, three consecutive z-slices. Blue = ignored. Yellow = our sheet inside the ignored region
 (deleted by the scorer). Green = our sheet the scorer keeps. Magenta = GT. Red = crumbs. Our sheet runs
@@ -567,10 +567,96 @@ a type that appears in neither pred nor GT is dropped and the weights renormalis
   write-up: a continuity loss must constrain the *minimum*/all voxels along the sheet (e.g. on a smoothed or
   min-pooled prediction, or a topological loss), not the local maximum.
 
-![speckle](figures/tol_recall_speckle_628488599.png)
+![speckle](../docs/figures/tol_recall_speckle_628488599.png)
 
 *Vol 628488599, z=153. Left: CT with GT (magenta). Middle: reference vs tolerant-recall probability (white = p > 0.3).
 The tol model's bands are speckled inside. Right: enclosed cavities (red) in the tol model's mask.*
+
+### What the small blobs are, and the real ceiling of the blob filter (2026-12-09, 79 val, fold-0 model)
+
+Plan and figures: [PHASE1_POSTPROCESSING_PLAN.md](PHASE1_POSTPROCESSING_PLAN.md). Scripts: `diagnostics/component_census.py`
+(→ `outputs/val/component_census.csv`), `oracles/oracle_blob_filter.py`, `diagnostics/scorer_pieces.py`, `viewers/blob_viewer.py`.
+
+- Per volume, 59 blobs before the filter: 12.7 ≥ 20k (sheets) and 47 smaller. Of the smaller ones, 39 lie ≥ 99% in label 2
+  (irrelevant). The ~7.7 that matter: 5.8 **flicker specks** (≤ 100 voxels, max p < 0.4, in the haze between sheets), 1.1
+  **border-clipped sheets** (touch the volume face, max p ≥ 0.5; they carry 89% of the GT voxels the filter discards; 35/79
+  volumes), 0.75 weak fragments, 0.13 confident interior blobs.
+- **Whole-blob ceilings (only delete whole blobs; GT used only by the oracles):** no filter 0.6044, 5k 0.6096, **20k 0.6108**,
+  20k + rescue small blobs that carry an otherwise uncovered GT sheet 0.6118, + delete big blobs touching no GT **0.6153**.
+  A perfect blob classifier is worth +0.0045 at most, and only +0.0010 of that is from small blobs. The rest is 10 big
+  confident blobs in 9 volumes, mostly real but unlabelled sheets.
+- Quick set: best oracle only +0.0006 (0.6106 → 0.6112). 8 of the 9 big-false volumes are not in it, so **the quick set
+  cannot measure blob-filter changes**. Use all 79 with differential scoring.
+- Keeping every small blob that touches GT is *worse* in some volumes (−0.009, 1105906805): a speck on an already matched sheet is an
+  extra piece.
+- Pieces counted by Topo after the current pipeline (quick set, per volume): 163 predicted vs 38 GT. About 120 are ≤ 10-voxel
+  pieces touching only the hidden inner ignore boundary (crumbs). **The known 3-voxel outer frame creates none.** Only
+  ~3.4 pieces touch neither, and ~1 of those is off-GT. Nothing else small is left for a filter to reach.
+- Feature separability of "touches GT" among deleted blobs is weak (AUC 0.6–0.68; max inner distance 0.75 for blobs > 100
+  voxels).
+- The scorer sums per-tile (matched, pred, GT) counts and only then computes F1 (`leaderboard.py`), so a tile-cached
+  differential scorer is exact. That makes the full-79 ablation feasible (~1–1.5 h for ~25 variants).
+
+### Holes track, phase 1: what our holes are, ceilings, topological closing prototype (2026-12-09, 79 val, fold-0 model)
+
+Plan and figures: [PHASE1_HOLES_PLAN.md](PHASE1_HOLES_PLAN.md). Scripts: `diagnostics/fast_betti.py`, `diagnostics/hole_census.py`
+(→ `outputs/val/hole_census*.csv`), `oracles/oracle_holes.py` (→ `holes_baseline.csv`, `holes_ceiling.csv`),
+`postprocessing/topo_close.py`, `postprocessing/hole_probe.py` (→ `hole_probe*.csv`), `postprocessing/hole_spot_check.py`,
+`viewers/hole_viewer.py`.
+
+- **Fast counter:** Betti numbers per scorer tile from the Euler characteristic + components (0.3 s/volume), identical to
+  the scorer on 8 vols × (pred, GT). The scorer's pieces = Σ over tiles of (6-components − 1); it does not count the
+  essential class.
+- **Scorer formula:** when GT has 0 features in a dimension, F1 = 0.5 / (pred + 0.5) (1 hole → 0.33), not 0.
+  **GT has 0 cavities in all 79 val volumes.**
+- **Census (21,094 scored holes):** 60% shallow dips (close at p ≥ 0.25, median patch 2 voxels), 8% dips (0.15–0.25),
+  0.5% real gaps, **32% made by the scorer's ignore cut** (our voxel erased in label 2; unreachable). 97% close with a
+  radius-1 dilation. Our full mask (before the cut) has 727 holes per volume (median 371).
+- **Ceilings (analytical, from counts):** baseline 0.6108 → all holes and cavities 0 where GT has none: 0.6336 (+0.0228) →
+  **reachable label-free** (our holes 0, cut-made holes stay): **0.6200 (+0.0092)**; 11/30 target volumes can reach 0.
+- **Topological closing (ours, after Aktouf/Bertrand hole closing):** per tile, grow by r around the mask, highest p
+  first, adding only voxels with T6 = 1; peel simple points lowest p first; fill cavities. r=5: holes 267 → 88 scored
+  (727 → 9 full mask), +0.32% voxels, **estimated 0.6166 (+0.0058**, CI +0.0016…+0.0108, 25 up / 8 down, worst −0.015,
+  +0.0094 scroll 34117 / +0.0025 others). Official scorer on 10 vols: mean +0.025, SDice −0.0003, VOI +0.0001,
+  3194326202 0.658 → 0.776. Without the cavity fill it is −0.0014: growing makes bubbles.
+- The losses come from the scorer formula: filling 1–2 cavities drops a dimension that scored 0.2–0.33. In one volume,
+  membranes cut into crumbs by the ignore cut.
+- Dropped prototypes: hull-then-peel (makes new loops in folds: 137 → 246 holes), Gaussian smoothing of p, threshold 0.2.
+  Earlier, on the 30 GT-0 vols: dilation by 1 removes holes but adds 47% voxels; persistence pinhole fill leaves 110 holes per volume.
+- Ablation (about 20 variants, ~1.5 h) waits for the user's go-ahead.
+
+### Holes ablation result: topological closing r=5, gate p ≥ 0.05 → 0.6164 (+0.0056), official, 79 val (2026-12-09)
+
+Script `experiments/postprocessing/hole_ablation.py` (fast sweep + estimate + official). CSVs: `outputs/val/hole_ablation_{fast,est,official}.csv`.
+Full tables in [PHASE1_HOLES_PLAN.md](PHASE1_HOLES_PLAN.md) section 0.
+- **Official, all 79:**
+  - current 0.6108;
+  - tc5 0.6164;
+  - tc5_w (whole volume) 0.6163;
+  - **tc5_p0.05 0.6164** (+0.0056, bootstrap CI +0.0016…+0.0107, 13 up / 5 down by > 0.001, worst −0.0147, scroll
+    34117 +0.0094 / others +0.0020). SDice and VOI unchanged on the 49 GT>0 volumes (0.0000 / 0.0000), 0.16% voxels
+    added, 1 extra merge in 1 volume.
+  - Passes all acceptance criteria.
+- Holes: scored 267 → 88 per volume (median 137 → 6); our full mask 727 → 9.8 (median 371 → 5, −98.6%). GT-0 volumes at
+  0 holes: 7 → 9 of 30. The rest are blocked by cut-made holes.
+- The gain also comes from "almost zero": with 0 GT holes, F1 = 0.5 / (pred + 0.5).
+- Losers:
+  - cavity bonus lost: 2600169169, 1890409640;
+  - seams turned into crumbs by the hidden ignore cut: 1842921029, 1845578058, 1128635125.
+- The gate p ≥ 0.05 removes the ungated loss in 677662996 (−0.0085: a large seam across an empty gap raised VOI merge
+  from 1.02 to 1.22).
+- The fast estimator (exact Topo counts, SDice/VOI from the baseline) was within 0.0018 of the official score for the winner.
+- Flat (within 0.0013): r 3–8, gate 0–0.1, per tile vs whole volume, persistence pre/post passes.
+- Negative:
+  - gate 0.2: +0.0028;
+  - keep the model's own cavities: +0.0043, worst −0.025;
+  - pinhole fill alone: 0;
+  - tangent-plane closing: −0.0004;
+  - gated dilations: Topo-only +0.001 at 12–27% voxels added;
+  - meet-in-the-middle growth: more holes;
+  - max-tree area closing: stopped, over 5 min per volume.
+- Next step (not done, `vesuv/` is off-limits in this track): add `topo_close(radius=5, p_low=0.05)` to the pipeline after
+  the blob filter, and check that numba is available in the offline Kaggle image.
 
 ## Model-side options (written 2026-12-06, to pick one run for the GPU)
 
@@ -617,3 +703,23 @@ mask vs distance rendering).
 - 2026-12-08: **Final model training started**: `scripts/train.sh all` (stock recipe, all 786 volumes, 1000 epochs),
   tmux `train_all`, 18:46, ETA ~10:00 on 12-09. nnU-Net runs a "validation" on all 786 training volumes after
   training (~2.5 h); `checkpoint_final.pth` exists before that and is all we need.
+- 2026-12-09: **Final model submitted.** `checkpoint_final.pth` (epoch 1000) at 10:15. Packaged as Kaggle dataset
+  `mgabor922/vesuv-model-final`, notebook version 5 (2×T4, public test volume took 80 s), submission **59596414**
+  "fold all + thr0.3 + watertight + cc20k". Score: **0.591 private / 0.572 public**, the same as fold 0 within noise. This model has no held-out validation score because it
+  was trained on all volumes; the leaderboard is its only measurement. For comparison, fold 0 scored 0.592 private / 0.574 public.
+- 2026-12-09: **Topological hole closing adopted into the pipeline** (`vesuv/topology.py::close_holes`, radius 5,
+  p ≥ 0.05, after the 20k filter; `vesuv/pipeline.py`).
+  - `scripts/evaluate.py --probs outputs/val/nnref_pred --split val` → **0.6164** (topo 0.373, sdice 0.8746, voi 0.5669,
+    holes 88). Identical per volume to the ablation's official run, and output bit-identical to the experiment on 6 volumes.
+  - New dependency numba (pyproject; installed in `.venv` and `.venv-metric`).
+  - Kaggle: `package_kaggle_model.py` ships numba 0.68.1 + llvmlite 0.50.0 cp313 wheels, tested offline in a clean
+    py3.13 venv. `infer.py` installs them only if Kaggle has no numba.
+  - ~10–23 s CPU per volume; the numba kernels release the GIL, so the two GPU threads overlap.
+  - Experiments are pinned to `hole_radius=0` (the old baseline).
+  - Kaggle (19:07–19:17):
+    - dataset `mgabor922/vesuv-model-final` new version: fold all + new code + numba/llvmlite wheels;
+    - notebook version 6 COMPLETE on the public test volume: 2×T4, 100 s, vs 80 s without closing. The mask has
+      5 holes vs 453 in an older run's mask;
+    - **submission 59616167** "fold all + … + topological hole closing r5 p0.05", PENDING (~2.5 h).
+    - Compare it with 59596414: the same fold-all model without closing, 0.591 private / 0.572 public.
+    - All local numbers above are from the fold-0 model (`outputs/val/nnref_pred`, `-f 0`, made on 12-06).

@@ -4,7 +4,7 @@ Contents of build/kaggle_model_<name>/:
   model_fp16.pth   network weights, fp16, duplicate decoder.encoder.* keys dropped (~406 MB)
   plans.json       the model's nnU-Net plans
   code/vesuv/      this repository's `vesuv` package (inference + pipeline)
-  wheels/          offline wheels Kaggle lacks (cc3d, dynamic-network-architectures; cp313)
+  wheels/          offline wheels Kaggle may lack (cc3d, dynamic-network-architectures, numba + llvmlite; cp313)
 
 Usage:
   .venv/bin/python scripts/package_kaggle_model.py --fold all --name final [--upload]
@@ -24,6 +24,8 @@ from vesuv.data import ROOT
 
 DEFAULT_MODEL_DIR = ROOT / "data/nnunet/results/Dataset001_Vesuvius/nnUNetTrainer__nnUNetResEncUNetMPlans__3d_fullres_160"
 KAGGLE_USER = "mgabor922"
+# numba compiles vesuv/topology.py (hole closing). Kaggle's image usually has numba already; infer.py then skips these.
+NUMBA_WHEELS = ["numba==0.68.1", "llvmlite==0.50.0"]
 
 
 def main():
@@ -48,13 +50,14 @@ def main():
     shutil.copy(model_dir / "plans.json", out / "plans.json")
     shutil.copytree(ROOT / "vesuv", out / "code" / "vesuv", ignore=shutil.ignore_patterns("__pycache__"))
 
-    # Kaggle runs offline on Python 3.13 and lacks these two packages; ship wheels and install with --no-index.
+    # Kaggle runs offline on Python 3.13 and lacks cc3d and dna (numba: see NUMBA_WHEELS); ship wheels, install with --no-index.
     # The version of dynamic-network-architectures must match ours: it defines the network classes.
     dna = importlib.metadata.version("dynamic_network_architectures")
     subprocess.run([sys.executable, "-m", "pip", "download", "-q", "--no-deps", "--only-binary=:all:",
                     "--python-version", "3.13", "--platform", "manylinux_2_28_x86_64",
                     "--platform", "manylinux2014_x86_64", "--platform", "manylinux_2_17_x86_64",
-                    "-d", str(out / "wheels"), "connected-components-3d", f"dynamic-network-architectures=={dna}"],
+                    "-d", str(out / "wheels"), "connected-components-3d", f"dynamic-network-architectures=={dna}",
+                    *NUMBA_WHEELS],
                    check=True)
     slug = f"vesuv-model-{a.name}"
     (out / "dataset-metadata.json").write_text(json.dumps({

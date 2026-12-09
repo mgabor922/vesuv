@@ -63,6 +63,10 @@ if PREDICTOR == "model":
     # The model dataset (scripts/package_kaggle_model.py): weights, plans.json, code/vesuv, wheels/.
     MODEL_DIR = find_dir("plans.json", "VESUV_MODEL_DIR")
     wheels = sorted((MODEL_DIR / "wheels").glob("*.whl"))
+    # Keep Kaggle's own numba if it has one (replacing it could clash with its numpy); ours is only a fallback.
+    import importlib.util
+    if importlib.util.find_spec("numba") is not None:
+        wheels = [w for w in wheels if not w.name.startswith(("numba-", "llvmlite-"))]
     # Internet is off on Kaggle: install the shipped wheels offline. Skipped locally (packages already there).
     if wheels and "VESUV_MODEL_DIR" not in os.environ:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-index", "--no-deps",

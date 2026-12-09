@@ -47,7 +47,9 @@ Verified 2026-12-08: 0.6108 on val_quick (0.6106 from `scripts/evaluate.py --pro
   notebooks used `/kaggle/input/vesuvius-challenge-surface-detection`), so `infer.py` searches for `test.csv`.
 - `imagecodecs` is not installed and the input TIFFs are LZW-compressed: they are read with PIL.
 - Python 3.13: `connected-components-3d` and `dynamic-network-architectures` are shipped as wheels in the
-  model dataset and installed offline.
+  model dataset and installed offline. `numba` + `llvmlite` (for `vesuv/topology.py`) are shipped too, but
+  `infer.py` installs them only if Kaggle's image has no numba (not verified on Kaggle yet; the cp313 wheels were
+  tested offline in a clean Python 3.13 venv). The local run needs numba in `.venv` as well.
 - Submissions: our scored ones are 59392501 (empty smoke test, 0.199 private) and 59455924 (fold-0 reference,
   0.592 private / 0.574 public). The latter used the dataset `vesuv-model-ref` with the pre-refactor code
   layout, which the current notebook no longer reads.

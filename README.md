@@ -6,9 +6,10 @@ Model: nnU-Net ResEnc-M (patch 160³) + our standalone inference + post-processi
 
 | | Score |
 |---|---|
-| Validation (79 held-out volumes, official metric) | 0.611 |
+| Validation (79 held-out volumes, official metric) | 0.616 (0.611 before hole closing) |
 | Kaggle, fold-0 model (late submission) | 0.592 private / 0.574 public |
 
+Visual overview (findings with figures): [docs/overview.md](docs/overview.md).
 Research log with every experiment, result and decision: [agent-context/PROJECT_LOG.md](agent-context/PROJECT_LOG.md).
 External work we used or reviewed: [agent-context/EXTERNAL_SOURCES.md](agent-context/EXTERNAL_SOURCES.md).
 
@@ -19,6 +20,7 @@ vesuv/                      the pipeline that produces the score (python package
   data.py                   paths, splits, volume and probability I/O
   inference.py              Predictor: nnU-Net-equivalent sliding-window inference without nnunetv2
   postprocess.py            remove small components, watertight (6-connectivity) plug
+  topology.py               topological hole closing (seals pinholes in the sheets; numba)
   pipeline.py               probability -> submitted mask; the final settings live here
   metric.py                 official competition metric (topometrics) with competition parameters
 scripts/                    entry points of the pipeline
@@ -30,7 +32,8 @@ scripts/                    entry points of the pipeline
 kaggle/submission/          Kaggle notebook (infer.py) and how to submit (README.md)
 configs/splits.json         train / val (79) / val_quick (14) volume ids
 experiments/                everything tested that is not in the pipeline (see experiments/README.md)
-agent-context/              project log, sources, figures
+docs/                       overview with figures (docs/figures/)
+agent-context/              project log, sources
 ```
 
 ## Setup
@@ -54,6 +57,7 @@ uv venv --python 3.11 .venv-metric
 (cd external/topological-metrics-kaggle && PATH=$PWD/../../.venv-metric/bin:$PATH bash scripts/build_betti.sh \
     && VIRTUAL_ENV=$PWD/../../.venv-metric uv pip install -e . --no-deps --no-build-isolation)
 uv pip install --python .venv-metric/bin/python pandas matplotlib && uv pip install --python .venv-metric/bin/python -e . --no-deps
+uv pip install --python .venv-metric/bin/python numba cripser   # numba: vesuv/topology.py; cripser: experiments/ only
 ```
 
 Data (requires accepting the competition rules on Kaggle and an API token in `~/.kaggle`):

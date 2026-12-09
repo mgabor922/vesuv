@@ -7,7 +7,7 @@ name = "vesuv"
 version = "0.1.0"
 description = "Vesuvius Challenge surface detection: inference, post-processing and evaluation pipeline"
 requires-python = ">=3.11"
-dependencies = ["numpy", "scipy", "connected-components-3d", "tifffile", "pillow"]
+dependencies = ["numpy", "scipy", "connected-components-3d", "tifffile", "pillow", "numba"]
 
 [project.optional-dependencies]
 inference = ["torch", "dynamic-network-architectures"]
