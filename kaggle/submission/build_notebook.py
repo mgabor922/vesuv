@@ -1,6 +1,6 @@
 """Convert infer.py (``# %%`` cells) into a Kaggle notebook + kernel-metadata.json.
 
-Usage: python kaggle/submission/build_notebook.py [--gpu] [--out build/kaggle_submission]
+Usage: python kaggle/submission/build_notebook.py [--gpu] [--out build/kaggle_submission] [--slug NAME]
 """
 import argparse
 import json
@@ -30,14 +30,15 @@ def main():
     ap.add_argument("--gpu", action="store_true")
     ap.add_argument("--out", default="build/kaggle_submission")
     ap.add_argument("--dataset", action="append", default=[], help="extra dataset sources (user/slug)")
+    ap.add_argument("--slug", default=SLUG, help="kernel name; a new name = a separate notebook on Kaggle")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     nb = {"cells": to_cells((HERE / "infer.py").read_text()),
           "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"}},
           "nbformat": 4, "nbformat_minor": 5}
-    (out / f"{SLUG}.ipynb").write_text(json.dumps(nb, indent=1))
-    meta = {"id": f"{USER}/{SLUG}", "title": SLUG, "code_file": f"{SLUG}.ipynb",
+    (out / f"{a.slug}.ipynb").write_text(json.dumps(nb, indent=1))
+    meta = {"id": f"{USER}/{a.slug}", "title": a.slug, "code_file": f"{a.slug}.ipynb",
             "language": "python", "kernel_type": "notebook", "is_private": True,
             "enable_gpu": a.gpu, "enable_internet": False,
             **({"machine_shape": "NvidiaTeslaT4"} if a.gpu else {}),

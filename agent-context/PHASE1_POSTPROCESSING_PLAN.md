@@ -1,9 +1,84 @@
 # Phase 1 plan: our own replacement for `remove_small_components`
 
-Status 2026-12-09: research done, ablation **not started** (waiting for the go-ahead).
+Status 2026-12-09 22:30: **ablation done** (section 0). Winner `contrast0.4+sliver10`: **0.6164 → 0.6176 (+0.0012)**, confirmed
+with the official scorer on all 79 val volumes. Sections 1–7 are the plan as written before the ablation.
 Model used everywhere: the **fold-0 reference model** (`outputs/val/nnref_pred/`, trained on 707 volumes, never saw
 the 79 val volumes). The fold-`all` model trained on the val volumes, so it is used only for the final submission and
 never in this study. Phase 1 uses no Kaggle solutions, notebooks or discussions.
+
+## 0. Ablation results (2026-12-09, 21:05–22:30 server time)
+
+**Baseline changed during the study.** The pipeline now ends with hole closing (PHASE1_HOLES_PLAN.md), so every variant
+here is `watertight → [blob rule] → close_holes(r=5, p≥0.05) [→ post step]`. The baseline (rule = keep ≥ 20k voxels) is
+exactly `vesuv.pipeline.probability_to_mask`: **0.6164** (reproduced per volume to 2e-16).
+
+Script: `experiments/postprocessing/blob_ablation.py`. Results: `outputs/val/blob_ablation/summary.csv` (stage 2),
+`summary_stage1.csv`, `per_volume.csv`, `official_winner.csv`. Exact differential scoring: only the scorer tiles that change
+are re-matched. Checked identical to the official scorer on 8 masks, and on all 79 for the winner. 50 variants, 1,097
+distinct masks, ~70 min on 14 workers.
+
+**Winner, official scorer, all 79 volumes:**
+
+| Variant | Score | Δ | 95% CI | Topo | SDice | VOI | Vols up / down | Worst | Δ scroll 34117 / others |
+|---|---|---|---|---|---|---|---|---|---|
+| current pipeline (dust 20k + hole closing) | 0.6164 | | | 0.373 | 0.8746 | 0.5669 | | | |
+| **contrast0.4 + sliver10** | **0.6176** | **+0.0012** | +0.0005…+0.0021 | 0.377 | 0.8753 | 0.5664 | **28 / 7** | −0.0087 | +0.0010 / +0.0015 |
+
+Acceptance (section 5): Δ ≥ +0.001 ✓, more improved than worsened ✓, no volume below −0.02 ✓, positive on both scroll halves ✓.
+**Caveat:** the combination was chosen on these same 79 volumes (two stage-1 winners, then 10 combinations). Each part has
+only 2–3 grid values and each is positive on both scroll halves alone, but read +0.0012 as an optimistic estimate.
+
+**What the winner does** (two independent label-free parts that add up):
+1. **Edge-contrast rescue (`contrast0.4`, +0.0008 alone).** Keep blobs ≥ 20k as before, and also blobs of 500–20k voxels whose
+   mean probability inside minus the mean probability in their 1-voxel outer shell is ≥ 0.4: confident blobs with a sharp
+   edge. Without being told, it picks out the **border-clipped sheets** of section 1: of the 32 rescued blobs in the scored
+   region, **27 are real labelled sheets** (111k GT voxels recovered) and 5 are unlabelled. All 32 touch the volume face.
+   Flicker specks and ghost smears sit in a haze (shell p ≈ 0.2), so they fail the test.
+2. **Tile sliver cleanup (`sliver10`, +0.0004 alone, CI +0.0001…+0.0008).** In each of the scorer's 8 sub-cubes (fixed,
+   public tiling), delete 6-connected pieces of ≤ 10 voxels that touch an internal cut plane. These are bits of our own
+   sheets that cross a cut plane by a voxel or two, which the scorer counts as separate pieces.
+
+Biggest gains: 602831951 +0.019, 294458037 +0.016, 3194326202 +0.010, 1329351767 +0.010. Losses: 1966171058 −0.009 and
+2093229706 −0.005 (a rescued confident blob that is unlabelled), 3188147679 −0.007, 3074797420 −0.005.
+
+**Full sweep** (exact scores, all 79; Δ vs 0.6164; sorted):
+
+| Family | Variant | Δ | Up / down | Worst |
+|---|---|---|---|---|
+| G | contrast0.4_iso + sliver10 | +0.0012 | 25 / 4 | −0.0087 |
+| G | **contrast0.4 + sliver10** | **+0.0012** | 28 / 7 | −0.0087 |
+| G | core0.3 + sliver10 | +0.0011 | 24 / 5 | −0.0087 |
+| B4 | contrast0.4 (edge contrast ≥ 0.4) | +0.0008 | 16 / 6 | −0.0087 |
+| B3 | core0.3 (≥ 30% voxels with p > 0.7) | +0.0007 | 12 / 3 | −0.0087 |
+| D3 | isolated0.1 (does not join a big sheet down to p 0.1) | +0.0007 | 15 / 7 | −0.0109 |
+| G | iso_thick / iso_p0.7 / iso_p0.9 | +0.0007 / +0.0006 / +0.0005 | | |
+| A3 | rel0.05 (size ≥ 5% of the median big sheet) | +0.0006 | 6 / 1 | −0.0087 |
+| A1 | size30k / size10k | +0.0005 / +0.0004 | | −0.023 / −0.011 |
+| A4 | ext80 | +0.0005 | 12 / 7 | −0.0109 |
+| F2 | sliver10 / sliver100 | +0.0004 / −0.0001 | | |
+| A2 | border 1k / 2k / 5k | −0.0002 / +0.0001 / +0.0001 | | −0.0198 |
+| B2 | p_max ≥ 0.5/0.7 & size ≥ 500/2k | −0.0002…+0.0001 | | −0.0198 |
+| C | thick2, plan0.3/0.5, orient | −0.0001…+0.0002 | | |
+| D | notmid, coplanar, attached0.2 | −0.0001 / −0.0002 / −0.0008 | | −0.023 |
+| B1 | hysteresis only (any size) p 0.5 / 0.7 / 0.9 | −0.0007 / 0.0000 / −0.0013 | | −0.102 |
+| E | delete big blobs: dark / not flat / weak | −0.0005 / −0.0026 / +0.0001 (13 vols, −0.045 worst) | | |
+| R0 | no filter | −0.0060 | 7 / 40 | −0.069 |
+
+**Lessons:**
+- **Confidence alone is not enough, sharpness is.** "max p ≥ 0.5" rescues also confident smears beside a sheet and fragments that
+  cross the hidden ignore boundary (vol 2079519026: one rescued blob becomes 11 pieces, −0.020). Edge contrast and "isolated from
+  the big sheets" both reject those.
+- **Blobs attached to a big sheet at a slightly lower threshold are bad to keep** (attached0.2: −0.0008, 2 up / 11 down): they are
+  extra pieces of an already-matched sheet.
+- **Big blobs: you were right.** The "unlike papyrus" rules mostly delete real labelled sheets (9 / 23 / 6 of them vs 1 unlabelled
+  each), so they lose. Brightness, flatness and confidence do not separate the unlabelled big sheets from the labelled ones.
+- The ceiling for small-blob decisions was +0.0010 (section 2). The rescue part reaches about 80% of it (+0.0008). The sliver
+  part is a separate, small lever that the ceiling did not include.
+
+**Not done (as decided):** learned classifier, more hole variants, reconnecting fragments (D4).
+**Adopted (user OK, 2026-12-09):** `filter_components` and `remove_tile_slivers` in `vesuv/postprocess.py`, wired into
+`vesuv/pipeline.py`. Bit-identical to the ablation winner on all 79 volumes. Kaggle submission **59621068** (separate dataset
+`vesuv-model-blob` and notebook `vesuvius-surface-submission-blob`, fold-all weights): **private 0.61067 / public 0.58770**, vs 0.60924 / 0.58668 for hole closing alone (+0.0014 / +0.0010).
 
 ## TL;DR
 
@@ -205,6 +280,9 @@ cut in this order: D4, F2, then the grids to 2 values.
     and markers for blobs too small to mesh.
 
 ## 7. Decisions for you
+
+**Decided 2026-12-09:** 1. Big blobs that look like papyrus are real: keep them (only "unlike papyrus" rules tested; they lost).
+2. No classifier (no time). 3. Holes stay separate (done in PHASE1_HOLES_PLAN.md, now part of the baseline).
 
 1. **Family E (big outlier blobs).** It holds most of the headroom (+0.0035), but most of those blobs are real, unlabelled
    papyrus. A rule that deletes them is effectively guessing what annotators skipped, which you ruled out for the

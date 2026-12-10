@@ -50,6 +50,9 @@ Verified 2026-12-08: 0.6108 on val_quick (0.6106 from `scripts/evaluate.py --pro
   model dataset and installed offline. `numba` + `llvmlite` (for `vesuv/topology.py`) are shipped too, but
   `infer.py` installs them only if Kaggle's image has no numba (not verified on Kaggle yet; the cp313 wheels were
   tested offline in a clean Python 3.13 venv). The local run needs numba in `.venv` as well.
+- Parallel submissions: build into another folder with another kernel name so a pending submission's notebook is not
+  replaced, e.g. `--name blob` for the dataset and `build_notebook.py --slug vesuvius-surface-submission-blob
+  --out build/kaggle_submission_blob --dataset mgabor922/vesuv-model-blob` (used for submission 59621068).
 - Submissions: our scored ones are 59392501 (empty smoke test, 0.199 private) and 59455924 (fold-0 reference,
   0.592 private / 0.574 public). The latter used the dataset `vesuv-model-ref` with the pre-refactor code
   layout, which the current notebook no longer reads.

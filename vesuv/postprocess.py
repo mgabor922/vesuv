@@ -24,6 +24,7 @@ from itertools import permutations
 
 import cc3d
 import numpy as np
+from scipy import ndimage as ndi
 
 # The three axis pairs that span the planes in which an edge-diagonal step can lie: (z,y), (z,x), (y,x).
 _PLANES = ((0, 1), (0, 2), (1, 2))
@@ -41,6 +42,68 @@ def remove_small_components(mask: np.ndarray, min_voxels: int) -> np.ndarray:
     one component and not dropped piece by piece.
     """
     return cc3d.dust(mask.astype(np.uint8), threshold=min_voxels, connectivity=26).astype(bool)
+
+
+def filter_components(mask: np.ndarray, prob: np.ndarray, min_voxels: int = 20_000, rescue_min_voxels: int = 500,
+                      min_edge_contrast: float = 0.4) -> np.ndarray:
+    """Keep 26-connected components >= min_voxels, plus smaller ones (>= rescue_min_voxels) with a sharp edge.
+
+    Edge contrast = mean probability inside the component minus the mean probability of its 1-voxel outer shell
+    (26-neighbours that are background; each shell voxel belongs to the nearest component). Real sheets cut off by
+    the volume border are small but confident with a sharp edge (contrast ~0.5-0.8); specks and ghost smears between
+    sheets sit in a probability haze (contrast < 0.4). On the 79 val volumes (fold-0 model, with hole closing after)
+    this kept 32 extra blobs in the scored region, 27 of them labelled sheets, and scored +0.0008 over size-only
+    (agent-context/PHASE1_POSTPROCESSING_PLAN.md section 0).
+    """
+    mask = mask.astype(bool)
+    lab, n = cc3d.connected_components(mask.astype(np.uint8), connectivity=26, return_N=True)
+    if n == 0:
+        return mask
+    size = np.bincount(lab.ravel(), minlength=n + 1)
+    keep = size >= min_voxels
+    cand = (size >= rescue_min_voxels) & ~keep
+    cand[0] = keep[0] = False
+    if cand.any():
+        inside = np.bincount(lab.ravel(), weights=prob.ravel(), minlength=n + 1) / np.maximum(size, 1)
+        shell = ndi.binary_dilation(mask, ndi.generate_binary_structure(3, 3)) & ~mask
+        idx = ndi.distance_transform_edt(~mask, return_distances=False, return_indices=True)
+        owner = lab[tuple(ix[shell] for ix in idx)]
+        del idx
+        shell_p = np.bincount(owner, weights=prob[shell], minlength=n + 1) / np.maximum(
+            np.bincount(owner, minlength=n + 1), 1)
+        keep |= cand & (inside - shell_p >= min_edge_contrast)
+    keep[0] = False
+    return keep[lab]
+
+
+def remove_tile_slivers(mask: np.ndarray, max_voxels: int = 10) -> np.ndarray:
+    """Inside each of the scorer's 2x2x2 tiles, delete 6-connected pieces of <= max_voxels touching an internal cut plane.
+
+    The Topo term counts pieces per tile (the tiling is fixed and public: halves along each axis). Where one of our
+    sheets crosses a cut plane by a voxel or two, the scorer counts that bit as a separate, unmatched piece.
+    +0.0004 on the 79 val volumes (PHASE1_POSTPROCESSING_PLAN.md section 0).
+    """
+    from .topology import _tile_slices
+    out = mask.astype(bool).copy()
+    for sl in _tile_slices(out.shape):
+        sub = out[sl]
+        lab, n = cc3d.connected_components(sub.astype(np.uint8), connectivity=6, return_N=True)
+        if not n:
+            continue
+        size = np.bincount(lab.ravel(), minlength=n + 1)
+        plane = np.zeros(sub.shape, bool)
+        for ax, s in enumerate(sl):
+            face = [slice(None)] * 3
+            if s.start > 0:
+                face[ax] = 0
+                plane[tuple(face)] = True
+            if s.stop < out.shape[ax]:
+                face[ax] = -1
+                plane[tuple(face)] = True
+        drop = (np.bincount(lab[plane], minlength=n + 1) > 0) & (size <= max_voxels)
+        drop[0] = False
+        sub[drop[lab]] = False
+    return out
 
 
 def edge_diagonal_contacts(mask: np.ndarray, planes=_PLANES) -> np.ndarray:

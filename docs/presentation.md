@@ -1,7 +1,7 @@
 # Vesuvius surface detection: presentation
 
 Short talking points. Details and every number: [overview.md](overview.md), [PROJECT_LOG.md](../agent-context/PROJECT_LOG.md),
-[PHASE1_HOLES_PLAN.md](../agent-context/PHASE1_HOLES_PLAN.md). Borrowed ideas: [EXTERNAL_SOURCES.md](../agent-context/EXTERNAL_SOURCES.md).
+[PHASE1_HOLES_PLAN.md](../agent-context/PHASE1_HOLES_PLAN.md), [PHASE1_POSTPROCESSING_PLAN.md](../agent-context/PHASE1_POSTPROCESSING_PLAN.md). Borrowed ideas: [EXTERNAL_SOURCES.md](../agent-context/EXTERNAL_SOURCES.md).
 
 ---
 
@@ -12,7 +12,7 @@ Short talking points. Details and every number: [overview.md](overview.md), [PRO
 - Strategy:
   - Start from a strong, proven baseline (score matters)
   - Then find where the score is lost and try to close those gaps
-- Result: **0.591 private / 0.572 public** (1st place 0.627), plus a label-free post-processing step worth +0.006 on val
+- Result: **0.611 private / 0.588 public** (1st place 0.627), of which +0.020 comes from two label-free post-processing steps of our own
 
 ---
 
@@ -131,7 +131,7 @@ Short talking points. Details and every number: [overview.md](overview.md), [PRO
 - Holes in our mask: 727 → 10 per volume (−98.6%); only 0.16% voxels added
 - SurfaceDice and VOI unchanged
 - Losers: volumes whose lone cavities got filled; seams cut into crumbs by the ignore mask
-- Not yet on Kaggle (being integrated)
+- On Kaggle: +0.019 private / +0.014 public (section 7)
 
 **Tried and dropped**
 - Plane fitting: a global fit risks bridging neighbouring sheets (2–5 voxels apart); local tangent-plane closing tested: −0.0004
@@ -148,25 +148,63 @@ Short talking points. Details and every number: [overview.md](overview.md), [PRO
 ## 6. Isolated agent study 2: small-piece removal
 
 - Same setup; target: replace the borrowed "remove < 20k voxels" filter
-- Census of small blobs: most lie in the ignored region; the rest are specks, border-clipped sheets, weak fragments
-- Ceiling: a perfect blob classifier is worth only **+0.0045**, of which +0.001 is from small blobs
-- Verdict: the 20k filter is already near its ceiling; little to gain
+- **What the small blobs are** (~47 per volume under 20k voxels):
+  - ~39 lie in the ignored region → the scorer deletes them anyway
+  - Of the ~8 that matter: 5.8 flicker specks (1–20 voxels, in the haze between sheets), 1.1 border-clipped sheets,
+    0.9 weak or ghost fragments
+  - The 20k rule's real mistake: **border-clipped sheets**, real sheets that look small only because the crop cuts them
+    (89% of the labelled voxels it throws away)
 
 ![blobs](figures/blobs_gallery_border_clipped.png)
 
 *Border-clipped sheets: real sheets at the volume faces that the 20k rule deletes.*
 
+**Ceiling:** a perfect keep/delete decision per blob is worth only **+0.0045**
+- +0.001 from small blobs; the rest is deleting big confident blobs that are mostly real but unlabelled papyrus → not
+  pursued (if it looks like papyrus, it is)
+
+**Ablation:** 50 label-free rules on all 79 val volumes
+- Exact fast scorer: re-score only the scorer sub-cubes that change → ~1 h instead of ~1 day
+- Size, confidence, shape, context and persistence rules all within ±0.0006; no filter −0.006
+
+**Winner: edge-contrast rescue + sub-cube sliver cleanup**
+- Also keep blobs of 500–20k voxels with a sharp edge: mean probability inside − just outside ≥ 0.4
+  - Picks out the border-clipped sheets by itself: 27 of 32 rescued blobs are labelled sheets
+  - Specks and smears sit in a probability haze and fail the test
+- Per scorer sub-cube, delete ≤ 10-voxel bits of our sheets that poke across a cut plane
+- **0.6164 → 0.6176 (+0.0012)**, CI +0.0005…+0.0021; 28 volumes up, 7 down; reaches ~80% of the small-blob ceiling
+
+**Kaggle confirms it:** +0.0014 private / +0.0010 public over hole closing alone (see section 7)
+
+### TL;DR of the study
+- The 20k filter was close to its ceiling; most deleted blobs really are junk
+- Its one systematic mistake (real sheets cut by the volume edge) is fixed by a sharpness test, not by size
+- Small but consistent gain, the same on val and on the hidden test set
+
 ---
 
-## 7. Takeaways
+## 7. Final Kaggle results
+
+| Submission | Private | Public |
+|---|---|---|
+| Final model + borrowed post-processing (thr 0.3, < 20k removal, watertight) | 0.5907 | 0.5724 |
+| + topological hole closing (study 1) | 0.6092 | 0.5867 |
+| **+ edge-contrast blob rule (study 2)** | **0.6107** | **0.5877** |
+
+- Our two label-free post-processing steps: **+0.020 private** (hole closing +0.019 on Kaggle vs +0.0056 on val)
+- 1st place 0.627; the top 20 spanned 0.609–0.627
+
+---
+
+## 8. Takeaways
 
 - Strong baseline from proven recipes, then diagnosis-driven improvements
 - Oracle tests to decide what is worth building
 - Found: diagonal-contact holes, scorer-made crumbs, ±1-voxel VOI limit, incomplete labels
-- Own contribution that scores: topological hole closing (+0.0056 val)
-- Next with more time: continuity loss on the *minimum* nearby probability; submit the final model with hole closing; ensembles
+- Own contributions that score: topological hole closing and the edge-contrast blob rule (+0.020 private together)
+- Next with more time: continuity loss on the *minimum* nearby probability; ensembles
 
-## 8. AI use
+## 9. AI use
 
 - AI assistant (Copilot SDK in VS Code) wrote most code and analyses and drafted documents, under my direction
 - Separate agents for the isolated studies

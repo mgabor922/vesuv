@@ -597,6 +597,27 @@ Plan and figures: [PHASE1_POSTPROCESSING_PLAN.md](PHASE1_POSTPROCESSING_PLAN.md)
 - The scorer sums per-tile (matched, pred, GT) counts and only then computes F1 (`leaderboard.py`), so a tile-cached
   differential scorer is exact. That makes the full-79 ablation feasible (~1–1.5 h for ~25 variants).
 
+### Blob-filter ablation result (2026-12-09 evening, 79 val, fold-0 model, on top of hole closing)
+
+`experiments/postprocessing/blob_ablation.py` → `outputs/val/blob_ablation/`. Details and the full table:
+[PHASE1_POSTPROCESSING_PLAN.md](PHASE1_POSTPROCESSING_PLAN.md) section 0.
+- Baseline = current pipeline (dust 20k + hole closing) **0.6164**. 50 label-free variants, exact differential scoring
+  (identical to the official scorer on 8 + 79 masks).
+- **Winner `contrast0.4+sliver10`: 0.6176 (+0.0012, CI +0.0005…+0.0021, 28 up / 7 down, worst −0.0087, positive on both
+  scroll halves), official scorer.** (a) Also keep blobs of 500–20k voxels whose mean p minus the mean p of their 1-voxel shell
+  is ≥ 0.4 (sharp, confident blobs: in practice the border-clipped sheets; 27 of 32 rescued blobs are labelled sheets). (b) Per
+  scorer tile, delete ≤ 10-voxel 6-pieces touching an internal tile plane.
+- No filter −0.0060; pure size/confidence rules within ±0.0006; rules deleting "unlike papyrus" big blobs lose (they mostly hit
+  labelled sheets). Rescuing blobs that join a big sheet at a lower threshold hurts (−0.0008).
+- The combination was picked on the same 79 volumes, so +0.0012 is optimistic.
+- **Adopted 2026-12-09 22:45 (user OK):** `vesuv/postprocess.py` `filter_components` (replaces the size-only filter in the
+  pipeline) + `remove_tile_slivers` (after hole closing). The pipeline reproduces the ablation winner bit for bit on all 79
+  volumes (0 differing voxels), i.e. official 0.6176. Submitted as **59621068** from a separate dataset/notebook
+  (`mgabor922/vesuv-model-blob`, `vesuvius-surface-submission-blob` v1; same fold-all weights byte for byte) so the pending
+  hole-closing submission 59616167 was not touched. Kaggle run on the public volume: 101 s, OK.
+- **Kaggle (2026-12-10):** 59621068 **private 0.61067 / public 0.58770**, vs hole closing alone 59616167 0.60924 / 0.58668
+  (+0.0014 / +0.0010, matching the +0.0012 on val) and the size-filter-only final 59596414 0.59066 / 0.57236.
+
 ### Holes track, phase 1: what our holes are, ceilings, topological closing prototype (2026-12-09, 79 val, fold-0 model)
 
 Plan and figures: [PHASE1_HOLES_PLAN.md](PHASE1_HOLES_PLAN.md). Scripts: `diagnostics/fast_betti.py`, `diagnostics/hole_census.py`
