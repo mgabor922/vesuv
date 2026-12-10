@@ -741,6 +741,7 @@ mask vs distance rendering).
     - dataset `mgabor922/vesuv-model-final` new version: fold all + new code + numba/llvmlite wheels;
     - notebook version 6 COMPLETE on the public test volume: 2×T4, 100 s, vs 80 s without closing. The mask has
       5 holes vs 453 in an older run's mask;
-    - **submission 59616167** "fold all + … + topological hole closing r5 p0.05", PENDING (~2.5 h).
+    - **submission 59616167** "fold all + … + topological hole closing r5 p0.05": **0.6092 private / 0.5867 public**
+      (vs 59596414 without closing: 0.5907 / 0.5724, i.e. **+0.0185 private, +0.0143 public**).
     - Compare it with 59596414: the same fold-all model without closing, 0.591 private / 0.572 public.
     - All local numbers above are from the fold-0 model (`outputs/val/nnref_pred`, `-f 0`, made on 12-06).

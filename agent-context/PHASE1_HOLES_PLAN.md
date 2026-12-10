@@ -217,7 +217,7 @@ cut-made holes are the only ones left in 19 of the 30 target volumes. The volume
 
 ## 3. Literature: hole and gap removal in 3D binary and probability volumes (general literature only)
 
-Survey by a research subagent with web verification (URLs in the session notes). Kaggle and competition material were
+Survey by a research subagent with web verification (URLs in section 8). Kaggle and competition material were
 excluded. ⚠ = not verified.
 
 | Family | Key references | Fits our holes because | Risk | Python |
@@ -366,3 +366,64 @@ volumes above go down. New Topo = (Σ w·F1 of the active dimensions + 0.33·0.3
 3. **Deploy the prototype now?** A (r=5) is already +0.0058 estimated, positive on both scroll halves, and nearly free on
    SDice/VOI. **Default: run the ablation first (1.5 h), then decide.** If time runs out, A r=5 is the fallback,
    after one official 79-volume run (~10 min).
+
+## 8. References (literature survey, section 3)
+
+The research subagent found these links by web search and checked them against the publisher's page. I have not read
+every paper myself. The Aktouf et al. paper was read from its abstract and the DGCI text, not in full. ⚠ = the link or
+the reference is not fully verified.
+
+**Digital topology, hole closing (the basis of our method)**
+- Aktouf, Bertrand & Perroton, "A three-dimensional holes closing algorithm", DGCI 1996:
+  https://rd.springer.com/content/pdf/10.1007/3-540-62005-2_4.pdf
+- Aktouf, Bertrand & Perroton, the same, Pattern Recognition Letters 23(5), 2002:
+  https://www.sciencedirect.com/science/article/pii/S0167865501001520
+- Bertrand & Malandain, topological numbers / 3D simple points, Pattern Recognition Letters 1994:
+  https://www.sciencedirect.com/science/article/pii/0167865594900329
+- Kong & Rosenfeld, "Digital topology: introduction and survey", CVGIP 1989:
+  https://www.sciencedirect.com/science/article/pii/0734189X89901473
+
+**Topology correction of segmentations**
+- Shattuck & Leahy, IEEE TMI 2001: https://ieeexplore.ieee.org/document/963819
+- Han, Xu & Prince, "Topology correction in brain cortex segmentation", IEEE TMI 2002: https://ieeexplore.ieee.org/document/993130
+- Han et al., IEEE TPAMI 2003: https://ieeexplore.ieee.org/document/1201824
+- Bazin & Pham, IEEE TMI 2007: https://ieeexplore.ieee.org/abstract/document/4141185
+- Bazin & Pham, Medical Image Analysis 2008: https://www.sciencedirect.com/science/article/pii/S1361841508000601
+- Ségonne, Pacheco & Fischl, IEEE TMI 2007: https://ieeexplore.ieee.org/document/4141205
+- Ségonne, IJCV 2008: https://link.springer.com/article/10.1007/s11263-007-0102-8
+- Wood et al., handle removal in volumes, ACM TOG 2004: https://doi.org/10.1145/990002.990007
+
+**Persistent homology / topological simplification**
+- Edelsbrunner, Letscher & Zomorodian, Discrete & Computational Geometry 2002:
+  https://link.springer.com/article/10.1007/s00454-002-2885-2
+- Wagner, Chen & Vuçini, cubical persistent homology, 2012: https://rd.springer.com/content/pdf/10.1007/978-3-642-23175-9_7
+- Bauer, Lange & Wardetzky, optimal topological simplification, Discrete & Computational Geometry 2012:
+  https://link.springer.com/article/10.1007/s00454-011-9350-z
+- Gyulassy et al., IEEE Visualization 2005: https://ieeexplore.ieee.org/abstract/document/1532839
+- Kaji, Sudo & Ahara, Cubical Ripser (the `cripser` package): https://arxiv.org/abs/2005.12692,
+  code https://github.com/shizuo-kaji/CubicalRipser_3dim
+
+**Oriented closing / membrane gap filling**
+- Talbot & Appleton, path openings and closings, Image and Vision Computing 2007:
+  https://www.sciencedirect.com/science/article/pii/S0262885606002575
+- Weickert, coherence-enhancing diffusion, IJCV 1999: https://link.springer.com/article/10.1023/A:1008009714131
+- Martinez-Sanchez et al., TomoSegMemTV (cryo-ET membranes), Journal of Structural Biology 2014:
+  https://www.sciencedirect.com/science/article/pii/S1047847714000495, code https://github.com/anmartinezs
+
+**Surface / mesh hole filling**
+- Liepa, "Filling holes in meshes", SGP 2003: https://diglib.eg.org/items/bd5c3658-4de6-4336-a7bd-0baf4f5618ac
+- Kazhdan, Poisson surface reconstruction ⚠ (not looked up)
+
+**Topology-aware losses (need retraining; context only)**
+- Hu et al., NeurIPS 2019: https://papers.neurips.cc/paper/8803-topology-preserving-deep-image-segmentation.pdf
+- Shit et al., clDice, CVPR 2021:
+  https://www.openaccess.thecvf.com/content/CVPR2021/html/Shit_clDice_-_A_Novel_Topology-Preserving_Loss_Function_for_Tubular_Structure_CVPR_2021_paper.html
+- Stucki et al., Betti matching, ICML 2023: https://proceedings.mlr.press/v202/stucki23a.html
+
+**Seismic horizons**
+- Wu & Fomel, least-squares horizons with local slopes, Geophysics 2018: doi 10.1190/geo2017-0830.1 ⚠
+- Wu & Hale 2016 ⚠ (not found)
+
+**Connected operators** (from the blob-filter survey, from memory, not looked up) ⚠: Salembier et al. 1998 (IEEE TIP);
+Breen & Jones 1996 (CVIU).
+

@@ -12,7 +12,7 @@ Short talking points. Details and every number: [overview.md](overview.md), [PRO
 - Strategy:
   - Start from a strong, proven baseline (score matters)
   - Then find where the score is lost and try to close those gaps
-- Result: **0.611 private / 0.588 public** (1st place 0.627), of which +0.020 comes from two label-free post-processing steps of our own
+- Result: **0.611 private / 0.588 public** (1st place 0.627); val 0.611 → **0.618** from two label-free post-processing steps of our own (+0.020 private on Kaggle)
 
 ---
 
@@ -185,13 +185,20 @@ Short talking points. Details and every number: [overview.md](overview.md), [PRO
 
 ## 7. Final Kaggle results
 
-| Submission | Private | Public |
-|---|---|---|
-| Final model + borrowed post-processing (thr 0.3, < 20k removal, watertight) | 0.5907 | 0.5724 |
-| + topological hole closing (study 1) | 0.6092 | 0.5867 |
-| **+ edge-contrast blob rule (study 2)** | **0.6107** | **0.5877** |
+| Submission | Val (79 vols) | Private | Public |
+|---|---|---|---|
+| Strong baseline: fold-0 model + borrowed post-processing (thr 0.3, < 20k removal, watertight) | 0.6108 | 0.5916 | 0.5735 |
+| Final model (all 786 volumes) + same post-processing | — | 0.5907 | 0.5724 |
+| + topological hole closing (study 1) | 0.6164 | 0.6092 | 0.5867 |
+| **+ edge-contrast blob rule (study 2)** | **0.6176** | **0.6107** | **0.5877** |
 
-- Our two label-free post-processing steps: **+0.020 private** (hole closing +0.019 on Kaggle vs +0.0056 on val)
+*Val = official scorer on our 79 held-out volumes with the fold-0 model. The final model trained on those volumes, so it
+has no honest val score; its post-processing rows reuse the fold-0 val numbers.*
+
+- Our two label-free post-processing steps: val **+0.0068**, Kaggle **+0.020 private**
+- Val overestimates the leaderboard by ~0.02 (0.611 val vs 0.592 private for the baseline)
+- Hole closing gained more on Kaggle (+0.019) than on val (+0.0056); the blob rule matched (+0.0014 vs +0.0012)
+- Training on all data did not help: fold 0 0.5916 vs final 0.5907 private, with identical post-processing
 - 1st place 0.627; the top 20 spanned 0.609–0.627
 
 ---
